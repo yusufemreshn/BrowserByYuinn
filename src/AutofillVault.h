@@ -1,6 +1,6 @@
 // Bu dosya, kullanıcının tek bir kişisel bilgi profilini (ad soyad, e-posta, telefon, adres) ve kayıtlı kredi kartlarını diske kaydeden ve okuyan fonksiyonların tanımını içerir.
-// Kişisel bilgiler (ad, e-posta, telefon, adres) çok hassas sayılmadığı için düz metin olarak saklanır, tıpkı gerçek tarayıcıların otomatik doldurma verilerini sakladığı gibi.
-// Kart numarası ise PasswordVault.h'deki şifrelerle aynı yöntemle (Windows DPAPI) şifrelenir, görüntülenmeden önce GuvenlikDogrulama.h'deki Windows şifre doğrulamasının geçilmiş olması beklenir.
+// Hem kişisel bilgi profili hem de kart numarası, PasswordVault.h'deki şifrelerle aynı yöntemle (Windows DPAPI) şifrelenip Base64 ile kodlanmış olarak diske yazılır, düz metin hiçbir zaman diske yazılmaz.
+// Kart numarası görüntülenmeden önce GuvenlikDogrulama.h'deki Windows şifre doğrulamasının geçilmiş olması beklenir.
 
 #pragma once // Bu başlık dosyasının bir derleme biriminde yanlışlıkla birden fazla kez eklenmesini önler
 
@@ -10,7 +10,7 @@
 // Bu yapı, kullanıcının tek bir kişisel bilgi profilini temsil eder, sayfalardaki form alanlarını otomatik doldurmak için kullanılmaz (bu, adres alanlarının çeşitliliği yüzünden güvenilir yapılamaz), sadece kopyala-yapıştır için saklanır
 struct OtomatikDoldurmaProfili
 {
-    std::wstring adSoyad;
+    std::wstring adSoyad; // Çözülmüş düz metin hali, DuzMetniCoz ile diskten okunduktan sonra bu şekilde tutulur
     std::wstring eposta;
     std::wstring telefon;
     std::wstring adres;
@@ -42,8 +42,8 @@ namespace OtomatikDoldurmaKasasi // Tüm otomatik doldurma kasası fonksiyonlar�
     // Bu fonksiyon, kayıtlı tüm kartları, şifreli haliyle (çözülmeden) bir liste olarak döndürür
     std::vector<KayitliKart> KartlariOku();
 
-    // Bu fonksiyon, verilen şifreli ve Base64 kodlu bir kart numarasını, DPAPI ile çözüp düz metin halini döndürür, çözme başarısız olursa boş bir metin döndürür
-    std::wstring KartNumarasiniCoz(const std::wstring& sifreliVeri);
+    // Bu fonksiyon, verilen şifreli ve Base64 kodlu bir düz metni (kart numarası veya profil alanı), DPAPI ile çözüp düz metin halini döndürür, çözme başarısız olursa boş bir metin döndürür
+    std::wstring DuzMetniCoz(const std::wstring& sifreliVeri);
 
     // Bu fonksiyon, kayıtlı profili ve tüm kartları siler, veri temizleme panelinde "Otomatik doldurma verileri" kategorisi seçildiğinde kullanılır
     void TumVeriyiSil();

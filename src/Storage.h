@@ -71,4 +71,25 @@ namespace Depolama // Tüm depolama fonksiyonları, başka isimlerle çakışmam
 
     // Bu fonksiyon, en son kaydedilmiş oturumdaki sekmeleri bir liste olarak döndürür, dosya yoksa veya bozuksa boş bir liste döner
     std::vector<SayfaKaydi> OturumuOku();
+
+    // Bu fonksiyon, verilen alan adının favicon'unu (WebView2'nin native FaviconChanged olayından yakalanmış, "data:image/png;base64,..." biçiminde), daha önce kaydedilmişse döndürür
+    // Bu alan adı hiç ziyaret edilmediyse veya o sekme henüz favicon almadıysa boş metin döner, çağıran taraf bu durumda varsayılan bir simge gösterir
+    // Bu önbellek, Google gibi üçüncü taraf bir favicon servisine hiç istek atmadan, sadece kullanıcının kendi ziyaretlerinden biriken yerel bir kayıttır
+    std::wstring FaviconOku(const std::wstring& alanAdi);
+
+    // Bu fonksiyon, verilen alan adı için yakalanan bir favicon verisini kalıcı önbelleğe, şu anki zaman damgasıyla birlikte kaydeder, aynı alan adı için eski kayıt varsa üzerine yazılır
+    // yuksekKaliteliMi: bu verinin sitenin kendi büyük ikonundan mı (native GetFavicon'un ham küçük ikonundan xBRZ ile büyütülmüş geçici bir sürüm değil, gerçekten indirilmiş ve normalize edilmiş) geldiğini belirtir
+    void FaviconKaydet(const std::wstring& alanAdi, const std::wstring& dataUri, bool yuksekKaliteliMi);
+
+    // Bu fonksiyon, verilen alan adı için önbellekte GERÇEKTEN yüksek kaliteli (sitenin kendi büyük ikonundan indirilmiş) bir kayıt varsa true döner, kayıt hiç yoksa veya sadece geçici (native'in ham küçük ikonundan büyütülmüş) bir kayıtsa false döner
+    // Bu, GetFavicon'un her sayfa ziyaretinde verdiği küçük ikonun, zaten indirilmiş yüksek kaliteli bir ikonun üzerine yazıp kaliteyi düşürmesini engellemek için kullanılır
+    bool FaviconYuksekKaliteliMi(const std::wstring& alanAdi);
+
+    // Bu fonksiyon, verilen alan adı için önbellekte yüksek kaliteli bir kayıt varsa VE bu kayıt üzerinden verilen saniye sayısından daha AZ zaman geçtiyse true döner
+    // Bu, sitenin kendi büyük ikonunu indiren ağ isteğinin her sayfa ziyaretinde değil, belirli bir süre (örn. 24 saat) içinde en fazla bir kez yapılmasını sağlamak için kullanılır; hiç yüksek kaliteli kayıt yoksa (veya çok eskiyse) false döner, bu durumda indirme denenmelidir
+    bool FaviconYuksekKaliteliVeTazeMi(const std::wstring& alanAdi, long esikSaniye);
+
+    // Bu fonksiyon, favicon-onbellek.txt dosyasındaki ve bellekteki haritadaki tüm alan adı/ziyaret zamanı kayıtlarını siler
+    // "Geçmişi Temizle" veya "Tüm Verileri Temizle" seçildiğinde çağrılmalıdır, çünkü bu dosya da hangi alan adının ne zaman ziyaret edildiğini tutar
+    void FaviconOnbellegiTemizle();
 }

@@ -12,6 +12,7 @@
 #include <vector> // Birden fazla sekmeyi bir liste halinde tutmak için eklenir
 #include <memory> // Her sekmenin kendi sabit bellek adresinde kalmasını sağlayan std::unique_ptr'ı kullanmak için eklenir
 #include <map> // Bekleyen site izin isteklerini kimlik numaralarına göre tutmak için eklenir
+#include <cstdint> // Favicon indirme sonucunun ham bayt dizisinde uint8_t türünü kullanmak için eklenir
 
 // Bu yapı, açık olan tek bir sekmeyi temsil eder, yani o sekmenin kendi kimlik numarasını, kendi WebView2 denetleyicisini ve WebView2 nesnesini, başlığını, ve performans/dahili durum bilgilerini tutar
 struct SekmeBilgisi
@@ -193,6 +194,9 @@ private:
     // Bu fonksiyon, kayıtlı yer imlerini okuyup toolbar arayüzündeki yer imi çubuğuna gönderir, bir yer imi eklendiğinde/kaldırıldığında/taşındığında/sıralaması değiştiğinde çağrılır
     void BookmarkBariGuncelleVeGonder();
 
+    // Bu fonksiyon, en çok ziyaret edilen siteler listesini açık olan tüm hızlı erişim sekmelerine yeniden gönderir, bir favicon gecikmeli (sayfa açıldıktan bir süre sonra) güncellendiğinde kullanılır
+    void TopSitesiAcikSekmelereGonder();
+
     // Bu fonksiyon, bir dosya indirmesi başladığında çağrılır, çalıştırılabilir dosya uzantıları için kullanıcıya bir onay sorusu sorar, onaylanmazsa indirmeyi iptal eder, aksi halde indirmeyi listeye ekleyip takip etmeye başlar
     void IndirmeBasladi(ICoreWebView2DownloadStartingEventArgs* argumanlar);
 
@@ -307,6 +311,10 @@ private:
     // gercekKaynakAdresi, mesajı gönderen sayfanın GERÇEK adresidir (WebView2'nin kendi get_Source bilgisinden alınır), sayfanın postMessage içine koyduğu bir veri DEĞİLDİR, böylece bir sayfa başka bir sitenin host adını taklit edip kayıtlı şifreleri sorgulayamaz
     void OtomatikDoldurmaIsteginiIsle(int sekmeId, const std::wstring& gercekKaynakAdresi, const std::wstring& mesaj);
 
+    // Bu fonksiyon, sayfaya enjekte edilen favicon tarama betiğinden gelen "favicon_hq|<json>" mesajını işler, betiğin sayfanın kendi <link rel=icon/apple-touch-icon> etiketlerinden bulduğu büyük ikonu yakalar
+    // gercekKaynakAdresi, OtomatikDoldurmaIsteginiIsle'daki aynı güvenlik ilkesiyle, WebView2'nin kendi bildirdiği gerçek kaynaktır, sayfanın mesaj içine koyduğu bir veri değildir
+    void FaviconHqIsteginiIsle(int sekmeId, const std::wstring& gercekKaynakAdresi, const std::wstring& mesaj);
+
     // Bu fonksiyon, otomatik doldurma panelinde bir kullanıcı adı seçildiğinde çağrılır, Windows kimlik doğrulamasından sonra, ilgili şifreyi çözüp isteği yapan sekmeye gönderir
     void OtomatikDoldurmaSecimiYap(const std::wstring& kullaniciAdi);
 
@@ -409,25 +417,32 @@ private:
     Microsoft::WRL::ComPtr<ICoreWebView2> m_izinWebView; // İzin bildirim panelinin kendi WebView2 nesnesi
     std::map<int, BekleyenIzinIstegi> m_bekleyenIzinIstekleri; // Henüz kullanıcıya sorulmamış veya sorulmuş ama cevap bekleyen tüm izin istekleri, kimlik numarasına göre tutulur
     int m_sonrakiIzinIstegiId = 1; // Bir sonraki izin isteğine verilecek kimlik numarası, her yeni istekte bir artırılır
+    ULONGLONG m_izinSonGizlenmeZamani = 0; // Panelin en son gizlendiği an, bu panel nadir kullanıldığı için uzun süre boşta kalırsa GizliPanelleriGerekirseKapat tarafından denetleyicisi kapatılır
 
     // Adres çubuğundaki kilit ikonuna tıklanınca açılan site bilgisi/izinleri paneli, aynı sebepten kendi AYRI, küçük denetleyicisinde gösterilir
     Microsoft::WRL::ComPtr<ICoreWebView2Controller> m_sitePaneliDenetleyici; // Site bilgisi panelini gösteren ayrı denetleyici
     Microsoft::WRL::ComPtr<ICoreWebView2> m_sitePaneliWebView; // Site bilgisi panelinin kendi WebView2 nesnesi
     bool m_sitePaneliAcikMi = false; // Site bilgisi panelinin şu anda açık olup olmadığı
     std::wstring m_sitePaneliKaynagi; // Panelde şu anda gösterilen sitenin kaynağı (origin), "izin kaldır" komutunun hangi siteye uygulanacağını native tarafın kendisi bildiği için, bu bilgi panelden geri istenip güvenilmez şekilde tekrar alınmaz
-    ULONGLONG m_sitePaneliSonKapanmaZamani = 0; // Menüdeki aynı LostFocus/tekrar-açma çakışmasını önlemek için, hamburger menüsündeki aynı mantık burada da kullanılır
+    ULONGLONG m_sitePaneliSonKapanmaZamani = 0; // Menüdeki aynı LostFocus/tekrar-açma çakışmasını önlemek için, hamburger menüsündeki aynı mantık burada da kullanılır; GizliPanelleriGerekirseKapat de aynı zaman damgasını, panel boşta kalma süresini ölçmek için kullanır
+    bool m_sitePaneliGosterilmekIsteniyor = false; // Denetleyici henüz hazır değilken (lazy-create sırasında) SiteBilgisiPaneliniAc çağrıldıysa, denetleyici hazır olduğu an panelin gösterilmesi gerektiğini hatırlatır
 
     // Sertifika hatası bildirimi de, aynı sebepten kendi AYRI, küçük denetleyicisinde gösterilir
     Microsoft::WRL::ComPtr<ICoreWebView2Controller> m_sertifikaDenetleyici; // Sertifika hatası panelini gösteren ayrı denetleyici
     Microsoft::WRL::ComPtr<ICoreWebView2> m_sertifikaWebView; // Sertifika hatası panelinin kendi WebView2 nesnesi
     std::map<int, BekleyenSertifikaHatasi> m_bekleyenSertifikaHatalari; // Henüz kullanıcıya sorulmamış veya sorulmuş ama cevap bekleyen tüm sertifika hataları, kimlik numarasına göre tutulur
     int m_sonrakiSertifikaHatasiId = 1; // Bir sonraki sertifika hatasına verilecek kimlik numarası, her yeni hatada bir artırılır
+    ULONGLONG m_sertifikaSonGizlenmeZamani = 0; // Panelin en son gizlendiği an, bu panel çok nadir kullanıldığı için uzun süre boşta kalırsa GizliPanelleriGerekirseKapat tarafından denetleyicisi kapatılır
 
     // Bir sayfadaki şifre alanına tıklanınca beliren, kayıtlı hesap önerilerini gösteren otomatik doldurma paneli, aynı sebepten kendi AYRI, küçük denetleyicisinde gösterilir
     Microsoft::WRL::ComPtr<ICoreWebView2Controller> m_doldurmaDenetleyici; // Otomatik doldurma panelini gösteren ayrı denetleyici
     Microsoft::WRL::ComPtr<ICoreWebView2> m_doldurmaWebView; // Otomatik doldurma panelinin kendi WebView2 nesnesi
     int m_doldurmaSekmeId = -1; // Panelin şu anda hizmet verdiği, isteği yapan sekmenin kimlik numarası
     std::wstring m_doldurmaHost; // Panelin şu anda gösterdiği önerilerin ait olduğu site (host), "doldur" seçimi bu host'a göre doğrulanır
+    ULONGLONG m_doldurmaSonGizlenmeZamani = 0; // Panelin en son gizlendiği an, bu panel nadir kullanıldığı için uzun süre boşta kalırsa GizliPanelleriGerekirseKapat tarafından denetleyicisi kapatılır
+    int m_doldurmaBekleyenSekmeId = -1; // Denetleyici henüz hazır değilken (lazy-create sırasında) bir autofill_check isteği geldiyse, denetleyici hazır olunca isteği tekrar işlemek için bu üç alanda saklanır, hiçbir bekleyen istek yoksa -1'dir
+    std::wstring m_doldurmaBekleyenKaynak; // Bekleyen autofill_check isteğinin gerçek kaynak adresi
+    std::wstring m_doldurmaBekleyenMesaj; // Bekleyen autofill_check isteğinin ham mesaj metni
     static const int DoldurmaPaneliGenisligi = 260; // Otomatik doldurma panelinin sabit genişliği
     static const int DoldurmaPaneliYuksekligiSatirBasina = 34; // Her öneri satırının kapladığı yaklaşık yükseklik, panel boyu öneri sayısına göre hesaplanır
 
@@ -465,7 +480,7 @@ private:
     std::vector<YedekSekme> m_yedekler; // Art arda hızlıca açılan birkaç sekmenin de anında açılabilmesi için, tek bir yedek yerine küçük bir havuz tutulur
 
     std::vector<std::wstring> m_gosterilmemisArkaPlanlar; // "resimler" klasöründeki resimlerden, program bu açılışında henüz hiçbir sekmede gösterilmemiş olanların listesi, RastgeleKlasorResmiSec tarafından kullanılır, bu liste tükenince resimler klasörü yeniden okunup baştan doldurulur (bu sayede hepsi gösterilmeden hiçbiri ikinci kez gösterilmez), sadece bellekte tutulur, program kapanınca sıfırlanır
-    static const size_t YedekHavuzuHedefBoyutu = 3; // Aynı anda hazır tutulacak azami yedek sayısı, art arda hızlı sekme açma ile boşta duran RAM arasındaki dengeyi belirler
+    static const size_t YedekHavuzuHedefBoyutu = 1; // Aynı anda hazır tutulacak azami yedek sayısı, art arda hızlı sekme açma ile boşta duran RAM arasındaki dengeyi belirler (3'ten 1'e düşürüldü, tek sekmeyken bile ~100-150MB RAM tasarrufu için)
 
     // Bu bayrak, pencere kapanmaya başladığında (WM_DESTROY) false yapılır, CapturePreview gibi asenkron WebView2 çağrılarının tamamlanma geri çağırmaları çalışmaya başlamadan önce bu bayrağı kontrol eder
     // Paylaşımlı işaretçi (shared_ptr) olarak tutulması, geri çağırmanın kendi kopyasını yakalayabilmesini sağlar, böylece BrowserWindow nesnesi tamamen yok edilmiş olsa bile bayrağın kendisi hâlâ okunabilir kalır, "this" işaretçisine erişmeden önce güvenle kontrol edilebilir
@@ -484,6 +499,10 @@ private:
     // Bu fonksiyon, arka planda uzun süredir kullanılmadan bekleyen yedekleri kapatır ve bellekte tuttukları süreçleri serbest bırakır, böylece kullanıcı uzun süre yeni sekme açmazsa bu RAM boşa harcanmamış olur
     void YedekSekmeyiGerekirseKapat();
 
+    // Bu fonksiyon, nadir kullanılan 5 panelden (DevTools, İzin, SiteBilgisi, Sertifika, Doldurma) şu an gizli olanlarını kontrol eder, bir süredir (60 saniye) gizliyse denetleyicisini Close() edip tuttuğu renderer sürecini serbest bırakır
+    // Panel bir dahaki ihtiyaçta (ilgili Göster fonksiyonu tekrar çağrıldığında) lazy-create ile baştan oluşturulur, bu yüzden kalıcı bir veri kaybı olmaz, sadece kısa bir ilk-açılış gecikmesi yaşanır
+    void GizliPanelleriGerekirseKapat();
+
     int m_aktifSekmeId = -1; // Şu anda EKRANDA GÖRÜNEN ve denetleyicisi hazır olan sekmenin kimlik numarası, hiçbir sekme yoksa eksi bir değerindedir, bu her zaman denetleyicisi dolu bir sekmeye işaret eder
     int m_secimSekmeId = -1; // Kullanıcının sekme şeridinde SEÇTİĞİ sekmenin kimlik numarası, henüz denetleyicisi hazırlanıyor olsa bile şeritte seçili görünmesi gereken sekme budur, denetleyici hazır olunca m_aktifSekmeId de bu değere eşitlenir
     int m_sonrakiSekmeId = 1; // Bir sonraki oluşturulacak sekmeye verilecek kimlik numarası, her yeni sekmede bir artırılır
@@ -500,6 +519,7 @@ private:
     // Hamburger butonuna tıklamak da önce panelin odağını kaçırıp LostFocus'u tetiklediği için (fare tıklaması odağı mousedown anında değiştirir, "click" olayı daha SONRA gelir),
     // bu zaman damgası olmadan buton her tıklandığında panel LostFocus ile kapanıp hemen ardından togglemenu mesajıyla tekrar açılırdı, yani ikinci tıklama hiçbir zaman kapatamazdı
     ULONGLONG m_menuSonKapanmaZamani = 0;
+    bool m_menuGosterilmekIsteniyor = false; // Denetleyici henüz hazır değilken (lazy-create sırasında) MenuyuAc çağrıldıysa, denetleyici hazır olduğu an menünün açılması gerektiğini hatırlatır
 
     static const int IzinPaneliGenisligi = 360; // İzin bildirim panelinin sabit genişliği
     static const int IzinPaneliYuksekligi = 158; // İzin bildirim panelinin sabit yüksekliği, ikon rozeti + metin/butonlar için yeterli pay bırakır
@@ -516,6 +536,8 @@ private:
     static const int DevToolsPaneliGenisligi = 460; // Gömülü DevTools panelinin sabit genişliği, gerçek Chrome DevTools penceresinin alışılmış genişliğine yakın tutulur
     static const int DevToolsUzaktanHataAyiklamaPortu = 9333; // WebView2'nin, bu panelin bağlanacağı Chrome DevTools Protokolü'nü bu yerel bağlantı noktasında sunması için ortam seçeneklerinde ayarlanan port
     bool m_devToolsAcikMi = false; // DevTools panelinin şu anda açık olup olmadığı, hem panel görünürlüğünü hem de içerik alanının daralıp daralmayacağını belirler
+    bool m_devToolsGosterilmekIsteniyor = false; // Denetleyici henüz hazır değilken (lazy-create sırasında) F12'ye basıldıysa, denetleyici hazır olduğu an panelin açılması gerektiğini hatırlatır
+    ULONGLONG m_devToolsSonGizlenmeZamani = 0; // Panelin en son gizlendiği an, bu panel nadir kullanıldığı için uzun süre boşta kalırsa GizliPanelleriGerekirseKapat tarafından denetleyicisi kapatılır
     // DevTools hedefini bulma isteği, arayüzün donmaması için ayrı bir iş parçacığında (thread) yapılır, sonuç hazır olunca bu özel pencere mesajıyla ana iş parçacığına geri bildirilir
     // Mesajın LPARAM'ı, bulunan DevTools arayüz adresini (veya hiçbir hedef bulunamadıysa boş bir metni) tutan, "new" ile oluşturulmuş bir std::wstring işaretçisidir, bu işaretçinin sahipliği mesajı İŞLEYEN tarafa geçer, o taraf işini bitirince "delete" etmek ZORUNDADIR
     static const UINT DevToolsHedefBulunduMesaji = WM_APP + 1;
@@ -546,6 +568,18 @@ private:
     // CRX indirme/paket açma işlemi, arayüzün donmaması için ayrı bir iş parçacığında yapılır, sonuç hazır olunca bu özel pencere mesajıyla ana iş parçacığına geri bildirilir
     // Mesajın LPARAM'ı, "new" ile oluşturulmuş bir MagazaEklentiSonucu işaretçisidir, sahipliği mesajı işleyen tarafa geçer, o taraf işini bitirince "delete" etmek ZORUNDADIR
     static const UINT MagazaEklentiSonucuMesaji = WM_APP + 4;
+
+    // Bu yapı, sitenin kendi büyük favicon'unun (apple-touch-icon vb.) arka planda indirilmesinin sonucunu taşır
+    // İndirme, WebView2'nin fetch() API'si bu uygulamadaki sekmelerde hiçbir zaman sonuçlanmadığı (gözlemlenmiş bir donma) için, sayfanın JS'i yerine doğrudan native WinHTTP ile yapılır; JS sadece hangi URL'nin indirileceğini bulup bildirir
+    struct FaviconHqIndirmeSonucu
+    {
+        int sekmeId = 0;
+        std::wstring gercekKaynakAdresi; // Alan adını ayıklamak için, indirmeyi isteyen sayfanın gerçek (WebView2'nin bildirdiği) adresi
+        std::vector<uint8_t> veriBaytlari; // İndirilen ham resim baytları, başarısızsa boştur
+    };
+    // Favicon indirme işlemi, arayüzün donmaması için ayrı bir iş parçacığında yapılır, sonuç hazır olunca bu özel pencere mesajıyla ana iş parçacığına geri bildirilir
+    // Mesajın LPARAM'ı, "new" ile oluşturulmuş bir FaviconHqIndirmeSonucu işaretçisidir, sahipliği mesajı işleyen tarafa geçer, o taraf işini bitirince "delete" etmek ZORUNDADIR
+    static const UINT FaviconHqIndirmeSonucuMesaji = WM_APP + 5;
 
     ULONGLONG m_baslangicZamani = 0; // Programın açıldığı an, GetTickCount64() değeri olarak tutulur, Ayarlar sayfasındaki Hakkında bölümünde çalışma süresini göstermek için kullanılır
 

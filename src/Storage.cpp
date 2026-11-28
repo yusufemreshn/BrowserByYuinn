@@ -8,6 +8,8 @@
 #include "Utf8Yardimci.h" // Dosyaları UTF-8 kodlamasıyla okuyup yazan ortak yardımcı fonksiyonlar için eklenir, Türkçe karakterlerin doğru saklanmasını sağlar
 #include <windows.h> // Zaman bilgisini okumak için Windows fonksiyonlarını kullanmak için eklenir
 #include <algorithm> // Yer imlerini yeniden sıralarken, gelen listenin gerçek bir permütasyon olup olmadığını doğrulamak için std::sort kullanmak üzere eklenir
+#include <map> // Favicon önbelleğini alan adından veriye eşleyen bir harita olarak bellekte tutmak için eklenir
+#include <ctime> // Favicon önbelleğindeki kayıtların zaman damgasını almak için time() fonksiyonu kullanılır
 
 namespace Depolama // BrowserWindow.cpp dosyasındaki isim alanıyla aynı isim alanı burada da kullanılır, çünkü aynı fonksiyonların gövdeleri yazılıyor
 {
@@ -99,6 +101,68 @@ namespace Depolama // BrowserWindow.cpp dosyasındaki isim alanıyla aynı isim 
     static std::wstring YerImleriDosyaYolu()
     {
         return VeriKlasoruAl() + L"\\bookmarks.json"; // Veri klasörünün altındaki bookmarks.json dosyasının yolu döndürülür
+    }
+
+    // Bu fonksiyon, favicon önbellek dosyasının tam yolunu döndürür
+    static std::wstring FaviconOnbellekDosyaYolu()
+    {
+        return VeriKlasoruAl() + L"\\favicon-onbellek.txt"; // Veri klasörünün altındaki, her satırı "alanAdi\tepochSaniye\tY-veya-N\tdataUri" biçiminde olan düz metin dosyasının yolu döndürülür
+    }
+
+    // Bu yapı, favicon önbelleğindeki tek bir kaydı (ikon verisi, en son ne zaman kaydedildiği, ve gerçekten büyük bir kaynaktan mı geldiği) tutar
+    struct FaviconOnbellekKaydi
+    {
+        std::wstring veri; // "data:image/png;base64,..." biçiminde hazır veri adresi
+        long long zaman = 0; // Bu kaydın yazıldığı an, time(nullptr) değeri olarak (epoch saniye)
+        bool yuksekKaliteliMi = false; // Sitenin kendi büyük ikonundan mı (true) yoksa native'in ham küçük ikonundan xBRZ ile büyütülmüş geçici bir sürümden mi (false) geldiği
+    };
+
+    // Bu fonksiyon, favicon önbelleğini bellekte tutan haritayı döndürür, ilk çağrıda dosyadan okuyup haritayı doldurur, sonraki çağrılarda diski tekrar okumadan aynı haritayı döndürür
+    static std::map<std::wstring, FaviconOnbellekKaydi>& FaviconOnbellekHaritasi()
+    {
+        static std::map<std::wstring, FaviconOnbellekKaydi> harita; // Program çalıştığı sürece bellekte kalan, alan adından favicon kaydına eşlenen harita
+        static bool yuklendiMi = false; // Dosyadan ilk okumanın yapılıp yapılmadığını tutar
+        if (!yuklendiMi)
+        {
+            yuklendiMi = true;
+            std::wstring icerik = Utf8DosyaOku(FaviconOnbellekDosyaYolu()); // Dosya yoksa boş metin döner, bu da boş bir haritayla başlamak demektir
+            size_t konum = 0;
+            while (konum < icerik.size())
+            {
+                size_t satirSonu = icerik.find(L'\n', konum); // Bu satırın bittiği yer aranır
+                std::wstring satir = (satirSonu == std::wstring::npos) ? icerik.substr(konum) : icerik.substr(konum, satirSonu - konum);
+                size_t ayrac1 = satir.find(L'\t'); // Alan adı ile zaman damgasını ayıran birinci sekme karakteri
+                size_t ayrac2 = (ayrac1 == std::wstring::npos) ? std::wstring::npos : satir.find(L'\t', ayrac1 + 1); // Zaman damgası ile kalite işaretini ayıran ikinci sekme karakteri
+                size_t ayrac3 = (ayrac2 == std::wstring::npos) ? std::wstring::npos : satir.find(L'\t', ayrac2 + 1); // Kalite işareti ile veriyi ayıran üçüncü sekme karakteri
+                if (ayrac1 != std::wstring::npos && ayrac2 != std::wstring::npos && ayrac3 != std::wstring::npos) // Güncel (dört alanlı) biçimdeki bir satırsa
+                {
+                    FaviconOnbellekKaydi kayit;
+                    kayit.zaman = _wtoi64(satir.substr(ayrac1 + 1, ayrac2 - ayrac1 - 1).c_str());
+                    kayit.yuksekKaliteliMi = (satir.substr(ayrac2 + 1, ayrac3 - ayrac2 - 1) == L"Y");
+                    kayit.veri = satir.substr(ayrac3 + 1);
+                    harita[satir.substr(0, ayrac1)] = kayit;
+                }
+                else if (ayrac1 != std::wstring::npos && ayrac2 != std::wstring::npos) // Önceki (üç alanlı, kalite işaretsiz) biçimdeki bir satırsa, geriye dönük uyumluluk için düşük kaliteli kabul edilir, bir sonraki ziyarette yeniden indirilir
+                {
+                    FaviconOnbellekKaydi kayit;
+                    kayit.zaman = _wtoi64(satir.substr(ayrac1 + 1, ayrac2 - ayrac1 - 1).c_str());
+                    kayit.yuksekKaliteliMi = false;
+                    kayit.veri = satir.substr(ayrac2 + 1);
+                    harita[satir.substr(0, ayrac1)] = kayit;
+                }
+                else if (ayrac1 != std::wstring::npos) // En eski (iki alanlı) biçimdeki bir satırsa, zaman 0 ve düşük kaliteli kabul edilir
+                {
+                    FaviconOnbellekKaydi kayit;
+                    kayit.zaman = 0;
+                    kayit.yuksekKaliteliMi = false;
+                    kayit.veri = satir.substr(ayrac1 + 1);
+                    harita[satir.substr(0, ayrac1)] = kayit;
+                }
+                if (satirSonu == std::wstring::npos) { break; } // Dosyanın son satırı işlendiyse döngü sona erer
+                konum = satirSonu + 1; // Arama konumu, bir sonraki satırın başına taşınır
+            }
+        }
+        return harita;
     }
 
     // Bu fonksiyon, verilen bir web sayfasını geçmiş listesinin sonuna ekler
@@ -388,5 +452,72 @@ namespace Depolama // BrowserWindow.cpp dosyasındaki isim alanıyla aynı isim 
     std::vector<SayfaKaydi> OturumuOku()
     {
         return DosyadanOku(OturumDosyaYolu()); // Oturum dosyası okunup, içindeki liste olduğu gibi döndürülür
+    }
+
+    // Bu fonksiyon, verilen alan adının önbellekte kayıtlı favicon'unu döndürür, hiç kaydı yoksa boş metin döner
+    std::wstring FaviconOku(const std::wstring& alanAdi)
+    {
+        auto& harita = FaviconOnbellekHaritasi();
+        auto bulunan = harita.find(alanAdi);
+        return (bulunan != harita.end()) ? bulunan->second.veri : L"";
+    }
+
+    // Bu fonksiyon, verilen alan adı için bir favicon verisini, şu anki zaman damgasıyla birlikte kalıcı önbelleğe kaydeder, aynı alan adı için eski kayıt varsa üzerine yazılır
+    // İstisna: eğer önbellekte zaten yüksek kaliteli bir kayıt varsa ve şimdi yazılmak istenen YENİ kayıt yüksek kaliteli DEĞİLSE, yazma işlemi sessizce atlanır; bu, native'in her sayfa ziyaretinde verdiği geçici küçük ikonun, zaten indirilmiş kaliteli ikonun üzerine yazıp kaliteyi düşürmesini engeller
+    void FaviconKaydet(const std::wstring& alanAdi, const std::wstring& dataUri, bool yuksekKaliteliMi)
+    {
+        if (alanAdi.empty()) // Alan adı ayıklanamadıysa kayıt yapmanın bir anlamı yoktur
+        {
+            return;
+        }
+
+        auto& harita = FaviconOnbellekHaritasi();
+
+        auto mevcut = harita.find(alanAdi);
+        if (!yuksekKaliteliMi && mevcut != harita.end() && mevcut->second.yuksekKaliteliMi) // Zaten kaliteli bir kayıt varken, kalitesiz bir kayıt onun üzerine yazamaz
+        {
+            return;
+        }
+
+        FaviconOnbellekKaydi kayit;
+        kayit.veri = dataUri;
+        kayit.zaman = static_cast<long long>(time(nullptr));
+        kayit.yuksekKaliteliMi = yuksekKaliteliMi;
+        harita[alanAdi] = kayit; // Bellekteki harita güncellenir
+
+        std::wstring icerik; // Haritanın tamamı, dosyaya yazılacak düz metne yeniden çevrilir
+        for (const auto& ikili : harita)
+        {
+            icerik += ikili.first + L"\t" + std::to_wstring(ikili.second.zaman) + L"\t" + (ikili.second.yuksekKaliteliMi ? L"Y" : L"N") + L"\t" + ikili.second.veri + L"\n";
+        }
+        Utf8DosyaYaz(FaviconOnbellekDosyaYolu(), icerik);
+    }
+
+    // Bu fonksiyon, verilen alan adı için önbellekte GERÇEKTEN yüksek kaliteli bir kayıt olup olmadığını (yaşına bakmaksızın) döndürür
+    bool FaviconYuksekKaliteliMi(const std::wstring& alanAdi)
+    {
+        auto& harita = FaviconOnbellekHaritasi();
+        auto bulunan = harita.find(alanAdi);
+        return bulunan != harita.end() && bulunan->second.yuksekKaliteliMi;
+    }
+
+    // Bu fonksiyon, verilen alan adı için önbellekte yüksek kaliteli bir kayıt var VE bu kayıt üzerinden verilen saniye sayısından daha az zaman geçtiyse true döner
+    bool FaviconYuksekKaliteliVeTazeMi(const std::wstring& alanAdi, long esikSaniye)
+    {
+        auto& harita = FaviconOnbellekHaritasi();
+        auto bulunan = harita.find(alanAdi);
+        if (bulunan == harita.end() || !bulunan->second.yuksekKaliteliMi) // Hiç kaydı yoksa veya kayıt kaliteli değilse, taze/yeterli sayılmaz, indirme denenmelidir
+        {
+            return false;
+        }
+        long long simdi = static_cast<long long>(time(nullptr));
+        return (simdi - bulunan->second.zaman) < static_cast<long long>(esikSaniye);
+    }
+
+    // Bu fonksiyon, favicon-onbellek.txt dosyasındaki ve bellekteki haritadaki tüm kayıtları siler, hangi alan adının ne zaman ziyaret edildiği bilgisi tamamen kaybolur
+    void FaviconOnbellegiTemizle()
+    {
+        FaviconOnbellekHaritasi().clear(); // Bellekteki harita boşaltılır
+        DeleteFileW(FaviconOnbellekDosyaYolu().c_str()); // Dosya diskten silinir, dosya hiç yoksa bu çağrı sessizce başarısız olur ve bir sorun oluşturmaz
     }
 }

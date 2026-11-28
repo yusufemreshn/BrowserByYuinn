@@ -225,6 +225,9 @@
 #icerik-panel input[type="text"]:not(.girdi-kisayol),
 #icerik-panel input[type="password"],
 #icerik-panel input[type="search"],
+#icerik-panel input[type="url"],
+#icerik-panel input[type="email"],
+#icerik-panel input[type="tel"],
 #icerik-panel select {
     height: 36px; /* Giriş kutularının ve seçim kutusunun yüksekliği */
     padding: 0 14px; /* İç boşluk */
@@ -237,13 +240,13 @@
     outline: none; /* Odaklanıldığında tarayıcının eklediği varsayılan dış çizgi kaldırılır */
     transition: border-color 140ms ease, box-shadow 140ms ease, background-color 140ms ease; /* Odaklanma geçişi yumuşak olur */
 }
-#icerik-panel input[type="text"]::placeholder, #icerik-panel input[type="password"]::placeholder, #icerik-panel input[type="search"]::placeholder {
+#icerik-panel input[type="text"]::placeholder, #icerik-panel input[type="password"]::placeholder, #icerik-panel input[type="search"]::placeholder, #icerik-panel input[type="url"]::placeholder, #icerik-panel input[type="email"]::placeholder, #icerik-panel input[type="tel"]::placeholder {
     color: var(--metin-soluk); /* Örnek metin, soluk bir renkte gösterilir */
 }
-#icerik-panel input[type="text"]:hover, #icerik-panel input[type="password"]:hover, #icerik-panel input[type="search"]:hover, #icerik-panel select:hover {
+#icerik-panel input[type="text"]:hover, #icerik-panel input[type="password"]:hover, #icerik-panel input[type="search"]:hover, #icerik-panel input[type="url"]:hover, #icerik-panel input[type="email"]:hover, #icerik-panel input[type="tel"]:hover, #icerik-panel select:hover {
     border-color: color-mix(in srgb, var(--vurgu-rengi) 30%, var(--zemin-4)); /* Fare üzerine geldiğinde kenarlık, odaklanmadan önce de hafifçe vurgu rengine yaklaşır */
 }
-#icerik-panel input[type="text"]:focus, #icerik-panel input[type="password"]:focus, #icerik-panel input[type="search"]:focus, #icerik-panel select:focus {
+#icerik-panel input[type="text"]:focus, #icerik-panel input[type="password"]:focus, #icerik-panel input[type="search"]:focus, #icerik-panel input[type="url"]:focus, #icerik-panel input[type="email"]:focus, #icerik-panel input[type="tel"]:focus, #icerik-panel select:focus {
     border-color: color-mix(in srgb, var(--vurgu-rengi) 55%, transparent); /* Odaklanıldığında kenarlık, vurgu rengine döner */
     box-shadow: 0 0 0 3px color-mix(in srgb, var(--vurgu-rengi) 18%, transparent); /* Kenarlığın etrafında hafif bir vurgu halesi belirir */
 }

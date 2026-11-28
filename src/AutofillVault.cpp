@@ -49,7 +49,14 @@ namespace OtomatikDoldurmaKasasi // Tüm otomatik doldurma kasası fonksiyonlar�
         return Base64Kodla(hamVeri);
     }
 
-    std::wstring KartNumarasiniCoz(const std::wstring& sifreliVeri)
+    // Bu fonksiyon, boş alanları şifrelemeden boş döndürür, böylece doldurulmamış profil alanları için gereksiz DPAPI çağrısı yapılmaz
+    static std::wstring AlanSifreleBosIseAtla(const std::wstring& duzMetin)
+    {
+        if (duzMetin.empty()) { return L""; }
+        return DuzMetniSifrele(duzMetin);
+    }
+
+    std::wstring DuzMetniCoz(const std::wstring& sifreliVeri)
     {
         std::vector<uint8_t> hamVeri = Base64Coz(sifreliVeri);
         if (hamVeri.empty()) { return L""; }
@@ -69,10 +76,11 @@ namespace OtomatikDoldurmaKasasi // Tüm otomatik doldurma kasası fonksiyonlar�
 
     void ProfilKaydet(const OtomatikDoldurmaProfili& profil)
     {
-        std::wstring icerik = L"{\"adSoyad\":\"" + JsonIcinKacisla(profil.adSoyad)
-            + L"\",\"eposta\":\"" + JsonIcinKacisla(profil.eposta)
-            + L"\",\"telefon\":\"" + JsonIcinKacisla(profil.telefon)
-            + L"\",\"adres\":\"" + JsonIcinKacisla(profil.adres)
+        // Profil alanları, kart numarasıyla aynı DPAPI yöntemiyle şifrelenip Base64 olarak diske yazılır, düz metin hiçbir zaman diske yazılmaz
+        std::wstring icerik = L"{\"adSoyad\":\"" + JsonIcinKacisla(AlanSifreleBosIseAtla(profil.adSoyad))
+            + L"\",\"eposta\":\"" + JsonIcinKacisla(AlanSifreleBosIseAtla(profil.eposta))
+            + L"\",\"telefon\":\"" + JsonIcinKacisla(AlanSifreleBosIseAtla(profil.telefon))
+            + L"\",\"adres\":\"" + JsonIcinKacisla(AlanSifreleBosIseAtla(profil.adres))
             + L"\"}";
         Utf8DosyaYaz(ProfilDosyaYolu(), icerik);
     }
@@ -83,10 +91,10 @@ namespace OtomatikDoldurmaKasasi // Tüm otomatik doldurma kasası fonksiyonlar�
         std::wstring icerik = Utf8DosyaOku(ProfilDosyaYolu());
         if (icerik.empty()) { return profil; }
 
-        profil.adSoyad = JsonAlaniBul(icerik, L"adSoyad");
-        profil.eposta = JsonAlaniBul(icerik, L"eposta");
-        profil.telefon = JsonAlaniBul(icerik, L"telefon");
-        profil.adres = JsonAlaniBul(icerik, L"adres");
+        profil.adSoyad = DuzMetniCoz(JsonAlaniBul(icerik, L"adSoyad"));
+        profil.eposta = DuzMetniCoz(JsonAlaniBul(icerik, L"eposta"));
+        profil.telefon = DuzMetniCoz(JsonAlaniBul(icerik, L"telefon"));
+        profil.adres = DuzMetniCoz(JsonAlaniBul(icerik, L"adres"));
         return profil;
     }
 

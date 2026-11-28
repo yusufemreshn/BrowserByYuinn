@@ -35,6 +35,7 @@
 #include <fstream> // Seçilen arka plan resminin ham baytlarını diskten okumak için eklenir
 #include <cstdint> // uint32_t/uint8_t türlerini kullanmak için eklenir, CRX paket başlığını ayrıştırırken kullanılır
 #include <wincodec.h> // Arka plan galerisindeki fotoğrafların küçük (128x128) önizlemelerini, Base64'e çevirip JSON'a gömmek yerine WIC ile anlık olarak küçültüp diske yazmak için eklenir, tam boyutlu fotoğrafları önizlemede göstermek arayüzü ciddi şekilde kasıyordu
+#include "xbrz.h" // Sitenin kendi büyük ikonu bulunamadığında, GetFavicon'un verdiği küçük (16x16/32x32) favicon'u basit bir bulanık büyütme yerine, pixel-art'a özel xBRZ algoritmasıyla kaliteli şekilde büyütmek için eklenir, üçüncü taraf açık kaynak kütüphane (GPLv3, bkz. thirdparty/xbrz/License.txt)
 
 using namespace Microsoft::WRL; // ComPtr ve Callback gibi isimleri her yerde Microsoft::WRL:: önekiyle yazmamak için bu isim alanı kullanılır
 
@@ -87,6 +88,18 @@ static std::wstring MetniAdresIcinKodla(const std::wstring& metin)
     return sonuc; // Tamamen kodlanmış metin döndürülür
 }
 
+// İleri bildirim: bu fonksiyonun gövdesi dosyada daha ilerde tanımlıdır, ama SayfaKayitlariniJsonYap bunu daha yukarıda kullandığı için önce bildirilmesi gerekir
+static std::wstring HostCikar(const std::wstring& adres);
+
+// İleri bildirim: bu fonksiyonun gövdesi dosyada daha ilerde (KucukOnizlemeOlustur'un yanında) tanımlıdır, ama favicon yakalama kodu bunu daha yukarıda kullandığı için önce bildirilmesi gerekir
+static std::vector<uint8_t> ResimBaytDiziyiBoyutlandir(const std::vector<uint8_t>& kaynakBaytlar, UINT hedefKenar);
+
+// İleri bildirim: bu fonksiyonun gövdesi dosyada daha ilerde (eklenti indirme kodunun yanında) tanımlıdır, ama favicon HQ indirme kodu bunu daha yukarıda kullandığı için önce bildirilmesi gerekir
+static std::vector<char> UzakHttpsGetIkili(const std::wstring& host, const std::wstring& yol, int zamanAsimiMs);
+
+// İleri bildirim: bu fonksiyonun gövdesi dosyada daha ilerde (ResimBaytDiziyiBoyutlandir'ın yanında) tanımlıdır, ama favicon yakalama kodu bunu daha yukarıda kullandığı için önce bildirilmesi gerekir
+static std::vector<uint8_t> FaviconXbrzIleBuyut(const std::vector<uint8_t>& kaynakBaytlar, UINT hedefKenar);
+
 // Bu fonksiyon, bir kayıt listesini (SayfaKaydi), toolbar/ayarlar arayüzüne gönderilecek bir JSON dizisi metnine çevirir
 static std::wstring SayfaKayitlariniJsonYap(const std::vector<SayfaKaydi>& liste)
 {
@@ -94,7 +107,8 @@ static std::wstring SayfaKayitlariniJsonYap(const std::vector<SayfaKaydi>& liste
     for (size_t i = 0; i < liste.size(); i++) // Listedeki her kayıt sırayla gezilir
     {
         if (i > 0) { sonuc += L","; } // İlk kayıttan sonraki her kayıttan önce virgül eklenir
-        sonuc += L"{\"adres\":\"" + JsonIcinKacisla(liste[i].adres) + L"\",\"baslik\":\"" + JsonIcinKacisla(liste[i].baslik) + L"\",\"zaman\":\"" + JsonIcinKacisla(liste[i].zaman) + L"\",\"klasor\":\"" + JsonIcinKacisla(liste[i].klasor) + L"\"}"; // Her kayıt bir JSON nesnesi olarak yazılır
+        std::wstring favicon = Depolama::FaviconOku(HostCikar(liste[i].adres)); // Bu adresin alan adı için, kullanıcının kendi ziyaretlerinden yakalanmış bir ikon önbellekte varsa okunur, yoksa boş kalır
+        sonuc += L"{\"adres\":\"" + JsonIcinKacisla(liste[i].adres) + L"\",\"baslik\":\"" + JsonIcinKacisla(liste[i].baslik) + L"\",\"zaman\":\"" + JsonIcinKacisla(liste[i].zaman) + L"\",\"klasor\":\"" + JsonIcinKacisla(liste[i].klasor) + L"\",\"favicon\":\"" + JsonIcinKacisla(favicon) + L"\"}"; // Her kayıt bir JSON nesnesi olarak yazılır, favicon üçüncü taraf bir servise hiç gitmeden sadece yerel önbellekten okunur
     }
     sonuc += L"]"; // JSON dizisinin kapanış köşeli parantezi eklenir
     return sonuc; // Hazırlanan JSON dizisi metni döndürülür
@@ -292,6 +306,7 @@ LRESULT BrowserWindow::PencereMesajIsle(HWND pencere, UINT mesaj, WPARAM birinci
     {
         UykudaSekmeleriKontrolEt(); // Uzun süredir kullanılmayan sekmeler kontrol edilip gerekiyorsa uykuya alınır
         YedekSekmeyiGerekirseKapat(); // Uzun süredir kullanılmayan yedek sekme denetleyicisi de aynı periyodik kontrolde değerlendirilir
+        GizliPanelleriGerekirseKapat(); // Uzun süredir gizli duran nadir-kullanım panelleri (DevTools, İzin, SiteBilgisi, Sertifika, Doldurma) de aynı periyodik kontrolde değerlendirilir
         return 0; // Mesaj işlendi
     }
 
@@ -314,6 +329,7 @@ LRESULT BrowserWindow::PencereMesajIsle(HWND pencere, UINT mesaj, WPARAM birinci
             if (ayarlar.cikistaTemizleKategoriler.find(L"gecmis") != std::wstring::npos) // "Gezinme geçmişi" kategorisi seçiliyse, kendi history.json dosyamız (hariç tutulanlar korunarak) temizlenir
             {
                 Depolama::GecmisiTemizleHaricTutarak(L"", haricTutulanlar);
+                Depolama::FaviconOnbellegiTemizle(); // favicon-onbellek.txt da hangi alan adının ne zaman ziyaret edildiğini tuttuğu için geçmişle birlikte temizlenir
             }
 
             // WebView2'nin kendi verileri (çerez/önbellek) site bazlı hariç tutmayı desteklemediği için, bu kategoriler seçiliyse tüm siteler için temizlenir
@@ -371,6 +387,30 @@ LRESULT BrowserWindow::PencereMesajIsle(HWND pencere, UINT mesaj, WPARAM birinci
         std::unique_ptr<SizintiSonucu> sonuc(reinterpret_cast<SizintiSonucu*>(ikinciParametre)); // Mesajın taşıdığı işaretçinin sahipliği burada devralınır
         std::wstring cevapMesaji = L"{\"type\":\"breachresult\",\"site\":\"" + JsonIcinKacisla(sonuc->site) + L"\",\"username\":\"" + JsonIcinKacisla(sonuc->kullaniciAdi) + L"\",\"authFailed\":" + (sonuc->dogrulamaBasarisizMi ? L"true" : L"false") + L",\"weak\":" + (sonuc->zayifMi ? L"true" : L"false") + L",\"breached\":" + (sonuc->sizdirilmisMi ? L"true" : L"false") + L",\"count\":" + std::to_wstring(sonuc->sizintiSayisi) + L"}";
         SekmeyeMesajGonder(sonuc->sekmeId, cevapMesaji); // Sonuç, isteği yapan Ayarlar sekmesine gönderilir
+        return 0; // Mesaj işlendi
+    }
+
+    if (mesaj == FaviconHqIndirmeSonucuMesaji) // Sitenin kendi büyük favicon'unu indiren arka plan iş parçacığı sonucunu bildirdiyse
+    {
+        std::unique_ptr<FaviconHqIndirmeSonucu> sonuc(reinterpret_cast<FaviconHqIndirmeSonucu*>(ikinciParametre)); // Mesajın taşıdığı işaretçinin sahipliği burada devralınır
+        if (!sonuc->veriBaytlari.empty())
+        {
+            std::vector<uint8_t> normalizeVeri = FaviconXbrzIleBuyut(sonuc->veriBaytlari, 64); // İndirilen ikon, hangi boyutta olursa olsun, diğer önbellek kayıtlarıyla aynı sabit boyuta getirilir; 64'ten küçükse (örn. 32x32) xBRZ ile kaliteli büyütülür, büyükse basitçe küçültülür
+            if (!normalizeVeri.empty()) // WIC bu veriyi hiç çözemediyse (bozuk/desteklenmeyen bir biçimse), hiçbir şey kaydedilmez, GetFavicon'dan gelen küçük ikon olduğu gibi kalır
+            {
+                std::wstring yeniFaviconDataUri = L"data:image/png;base64," + Base64Kodla(normalizeVeri);
+                Depolama::FaviconKaydet(HostCikar(sonuc->gercekKaynakAdresi), yeniFaviconDataUri, true); // Alan adına göre kalıcı önbellek güncellenir, böylece yer imleri ve hızlı erişim kutucukları artık bu yüksek kaliteli ikonu kullanır
+
+                SekmeBilgisi* sekme = SekmeBul(sonuc->sekmeId);
+                if (sekme != nullptr)
+                {
+                    sekme->favicon = yeniFaviconDataUri; // Bu sekmenin şeritteki ikonu da anında güzelleştirilmiş sürüme güncellenir
+                    SekmeListesiniGonder();
+                }
+                BookmarkBariGuncelleVeGonder(); // Yer imi çubuğunda bu site şu an görünüyorsa, ikonu anında güncellenir
+                TopSitesiAcikSekmelereGonder(); // Açık duran hızlı erişim sayfaları varsa, gecikmeli gelen bu yüksek kaliteli ikonu kendiliğinden görmezler, bu yüzden listeleri burada yeniden gönderilir
+            }
+        }
         return 0; // Mesaj işlendi
     }
 
@@ -438,13 +478,12 @@ void BrowserWindow::WebView2OrtamiBaslat()
             {
                 m_webViewOrtami = ortam; // Oluşan ortam, bu sınıfın ortam değişkenine kaydedilir
                 ToolbarWebViewOlustur(); // Ortam hazır olduğuna göre, toolbar arayüzünü gösterecek WebView2 oluşturulabilir
-                MenuWebViewOlustur(); // Hamburger menü panelini gösterecek ayrı, küçük WebView2 de aynı anda oluşturulmaya başlanır
-                DevToolsWebViewOlustur(); // Gömülü DevTools panelini gösterecek ayrı WebView2 de aynı anda oluşturulmaya başlanır
-                IzinWebViewOlustur(); // Site izin bildirim panelini gösterecek ayrı, küçük WebView2 de aynı anda oluşturulmaya başlanır
-                SiteBilgisiWebViewOlustur(); // Kilit ikonuna tıklanınca açılan site bilgisi/izinleri paneli de aynı anda oluşturulmaya başlanır
-                SertifikaWebViewOlustur(); // Sertifika hatası bildirim paneli de aynı anda oluşturulmaya başlanır
-                DoldurmaWebViewOlustur(); // Otomatik doldurma paneli de aynı anda oluşturulmaya başlanır
-                OneriWebViewOlustur(); // Adres çubuğu öneri paneli de aynı anda oluşturulmaya başlanır
+                OneriWebViewOlustur(); // Adres çubuğu öneri paneli de aynı anda oluşturulmaya başlanır (sık kullanıldığı için lazy-create yapılmaz)
+
+                // Menü, DevTools, İzin, SiteBilgisi, Sertifika ve Doldurma panelleri burada ARTIK eagerly oluşturulmuyor
+                // Bu 6 panel çok nadir kullanıldığı için (bkz. MenuyuAc, DevToolsAcKapat, IzinBildirimPanelindekiIstegiGuncelle, SiteBilgisiPaneliniAc, SertifikaPanelindekiHatayiGuncelle, OtomatikDoldurmaIsteginiIsle),
+                // her biri kendi "Göster" fonksiyonu ilk gerçekten çağrıldığında lazy olarak oluşturulur, ve GizliPanelleriGerekirseKapat tarafından 60 saniye boşta kalınca kapatılır
+                // Böylece tek sekme açıkken bile bu 6 panelin renderer süreçleri boşuna RAM tutmaz
 
                 // Kullanıcı daha önce karşılama ekranını hiç görmediyse, programın ilk sekmesi hızlı erişim sayfası yerine karşılama ekranı olur, bu ekran tamamlanınca bir daha asla gösterilmez
                 EngellemeAyarlariniYenile(); // Reklam/izleyici engelleme ayarları, ilk sekme açılmadan önce önbelleğe alınır, böylece ilk sekmenin istekleri de doğru şekilde filtrelenir
@@ -606,6 +645,12 @@ void BrowserWindow::MenuWebViewOlustur()
                 );
 
                 m_menuWebView->Navigate(L"https://tarayici.local/menu.html"); // Menü panelinin HTML dosyası, sahte yerel adres üzerinden açılır
+
+                if (m_menuGosterilmekIsteniyor) // Denetleyici oluşturulurken kullanıcı zaten hamburger ikonuna tıklamışsa (lazy-create sırasında), menü şimdi gerçekten açılır
+                {
+                    m_menuGosterilmekIsteniyor = false;
+                    MenuyuAc();
+                }
                 return S_OK;
             }
         ).Get()
@@ -628,6 +673,12 @@ void BrowserWindow::DevToolsWebViewOlustur()
                 m_devToolsDenetleyici = denetleyici; // Oluşan denetleyici, bu sınıfın DevTools denetleyici değişkenine kaydedilir
                 m_devToolsDenetleyici->get_CoreWebView2(&m_devToolsWebView); // Denetleyicinin içindeki asıl WebView2 nesnesi alınır
                 m_devToolsDenetleyici->put_IsVisible(FALSE); // Panel, F12'ye basılana kadar görünmez tutulur
+
+                if (m_devToolsGosterilmekIsteniyor) // Denetleyici oluşturulurken kullanıcı zaten F12'ye basmışsa (lazy-create sırasında), panel şimdi gerçekten açılır
+                {
+                    m_devToolsGosterilmekIsteniyor = false;
+                    DevToolsAcKapat();
+                }
                 return S_OK;
             }
         ).Get()
@@ -672,6 +723,7 @@ void BrowserWindow::IzinWebViewOlustur()
                 );
 
                 m_izinWebView->Navigate(L"https://tarayici.local/izin-bildirimi.html"); // İzin panelinin HTML dosyası, sahte yerel adres üzerinden açılır
+                IzinBildirimPanelindekiIstegiGuncelle(); // Denetleyici oluşturulurken (lazy-create sırasında) bekleyen bir istek birikmişse, panel şimdi gerçekten gösterilir; bekleyen istek yoksa bu çağrı zaten hiçbir şey yapmaz
                 return S_OK;
             }
         ).Get()
@@ -728,6 +780,12 @@ void BrowserWindow::SiteBilgisiWebViewOlustur()
                 );
 
                 m_sitePaneliWebView->Navigate(L"https://tarayici.local/site-paneli.html"); // Panelin HTML dosyası, sahte yerel adres üzerinden açılır
+
+                if (m_sitePaneliGosterilmekIsteniyor) // Denetleyici oluşturulurken kullanıcı zaten kilit ikonuna tıklamışsa (lazy-create sırasında), panel şimdi gerçekten açılır
+                {
+                    m_sitePaneliGosterilmekIsteniyor = false;
+                    SiteBilgisiPaneliniAc();
+                }
                 return S_OK;
             }
         ).Get()
@@ -772,6 +830,7 @@ void BrowserWindow::SertifikaWebViewOlustur()
                 );
 
                 m_sertifikaWebView->Navigate(L"https://tarayici.local/sertifika-hatasi.html"); // Panelin HTML dosyası, sahte yerel adres üzerinden açılır
+                SertifikaPanelindekiHatayiGuncelle(); // Denetleyici oluşturulurken (lazy-create sırasında) bekleyen bir hata birikmişse, panel şimdi gerçekten gösterilir; bekleyen hata yoksa bu çağrı zaten hiçbir şey yapmaz
                 return S_OK;
             }
         ).Get()
@@ -836,6 +895,17 @@ void BrowserWindow::DoldurmaWebViewOlustur()
                 );
 
                 m_doldurmaWebView->Navigate(L"https://tarayici.local/doldurma-bildirimi.html"); // Panelin HTML dosyası, sahte yerel adres üzerinden açılır
+
+                if (m_doldurmaBekleyenSekmeId != -1) // Denetleyici oluşturulurken (lazy-create sırasında) bir autofill_check isteği gelip biriktirilmişse, şimdi tekrar işlenir
+                {
+                    int bekleyenSekmeId = m_doldurmaBekleyenSekmeId;
+                    std::wstring bekleyenKaynak = m_doldurmaBekleyenKaynak;
+                    std::wstring bekleyenMesaj = m_doldurmaBekleyenMesaj;
+                    m_doldurmaBekleyenSekmeId = -1;
+                    m_doldurmaBekleyenKaynak.clear();
+                    m_doldurmaBekleyenMesaj.clear();
+                    OtomatikDoldurmaIsteginiIsle(bekleyenSekmeId, bekleyenKaynak, bekleyenMesaj);
+                }
                 return S_OK;
             }
         ).Get()
@@ -1091,21 +1161,27 @@ void BrowserWindow::SekmeDenetleyicisiHazirlandi(ICoreWebView2Controller* denetl
             Callback<ICoreWebView2WebMessageReceivedEventHandler>(
                 [this, yeniId](ICoreWebView2* gonderen, ICoreWebView2WebMessageReceivedEventArgs* argumanlar) -> HRESULT
                 {
-                    // Güvenlik için çok önemli bir kontrol: bu sekme dahili olarak oluşturulmuş olsa bile, kullanıcı daha sonra bu sekmede sıradan bir internet sitesine gitmiş olabilir (örneğin hızlı erişim sayfasındaki bir siteye tıklayarak), bu yüzden mesajın GERÇEKTEN tarayici.local adresinden geldiği, her mesajda yeniden doğrulanır
-                    LPWSTR kaynakAdres = nullptr; // Mesajı gönderen sayfanın adresini tutacak değişken
-                    argumanlar->get_Source(&kaynakAdres); // Mesajın geldiği gerçek adres okunur
-                    bool guvenilirKaynak = kaynakAdres != nullptr && wcsncmp(kaynakAdres, L"https://tarayici.local/", 23) == 0; // Adres gerçekten bizim dahili sayfalarımıza mı ait kontrol edilir
-                    if (kaynakAdres != nullptr) { CoTaskMemFree(kaynakAdres); } // Ayrılan bellek serbest bırakılır
-
-                    if (!guvenilirKaynak) // Eğer mesaj güvenilir olmayan bir kaynaktan (sıradan bir internet sitesinden) geldiyse
-                    {
-                        return S_OK; // Mesaj tamamen yok sayılır, hiçbir ayrıcalıklı komut çalıştırılmaz
-                    }
+                    // Güvenlik için çok önemli bir kontrol: bu sekme dahili olarak oluşturulmuş olsa bile, kullanıcı daha sonra bu sekmede sıradan bir internet sitesine gitmiş olabilir (örneğin adres çubuğuna bir adres yazarak), bu yüzden mesajın GERÇEKTEN tarayici.local adresinden geldiği, her mesajda yeniden doğrulanır
+                    LPWSTR kaynakAdresPtr = nullptr; // Mesajı gönderen sayfanın adresini tutacak değişken
+                    argumanlar->get_Source(&kaynakAdresPtr); // Mesajın geldiği gerçek adres okunur
+                    std::wstring kaynakAdres = kaynakAdresPtr ? kaynakAdresPtr : L""; // Alt satırlarda (hem güven kontrolünde hem favicon dalında) kullanılabilmesi için bir kopyası alınır
+                    bool guvenilirKaynak = kaynakAdres.rfind(L"https://tarayici.local/", 0) == 0; // Adres gerçekten bizim dahili sayfalarımıza mı ait kontrol edilir
+                    if (kaynakAdresPtr != nullptr) { CoTaskMemFree(kaynakAdresPtr); } // Ayrılan bellek serbest bırakılır
 
                     LPWSTR mesajMetni = nullptr; // Gelen mesajın düz metin halini tutacak değişken
                     if (SUCCEEDED(argumanlar->TryGetWebMessageAsString(&mesajMetni))) // Mesaj düz bir metin olarak başarıyla okunabildiyse
                     {
-                        DahiliSayfaMesajiIsle(yeniId, mesajMetni); // Mesaj, dahili sayfalara özel işleyiciye gönderilir
+                        std::wstring mesajKopyasi = mesajMetni;
+                        if (!guvenilirKaynak && mesajKopyasi.rfind(L"favicon_hq_url|", 0) == 0) // Bu sekme sonradan normal bir siteye gitmiş ve o sitenin favicon taraması sonucu gelmişse, güven kontrolünden MUAF tutulur
+                        {
+                            // Muafiyet güvenlidir: FaviconHqIsteginiIsle sadece verilen HTTPS adresinden ikon indirir ve WebView2'nin kendi bildirdiği gerçek alan adına kaydeder, sayfanın iddia ettiği başka bir bilgiye asla güvenmez
+                            FaviconHqIsteginiIsle(yeniId, kaynakAdres, mesajKopyasi);
+                        }
+                        else if (guvenilirKaynak) // Mesaj gerçekten dahili bir sayfadan geldiyse
+                        {
+                            DahiliSayfaMesajiIsle(yeniId, mesajKopyasi); // Mesaj, dahili sayfalara özel işleyiciye gönderilir
+                        }
+                        // Diğer tüm durumlarda (güvenilir olmayan kaynaktan, favicon dışında bir komut) mesaj sessizce yok sayılır
                         CoTaskMemFree(mesajMetni); // Ayrılan bellek serbest bırakılır
                     }
                     return S_OK; // Mesaj başarıyla ele alındı
@@ -1116,7 +1192,7 @@ void BrowserWindow::SekmeDenetleyicisiHazirlandi(ICoreWebView2Controller* denetl
     }
     else // Eğer bu sekme, normal bir internet sitesi gösterecekse
     {
-        // Normal sitelerden gelen mesajlar, dahili sayfalardakinden TAMAMEN farklı, çok sınırlı bir işleyiciye yönlendirilir, bu işleyici SADECE otomatik doldurma ile ilgili iki komutu tanır, başka hiçbir şeyi (ayarlar, şifreler, izinler gibi) kabul etmez
+        // Normal sitelerden gelen mesajlar, dahili sayfalardakinden TAMAMEN farklı, çok sınırlı bir işleyiciye yönlendirilir, bu işleyici SADECE otomatik doldurma ile ilgili iki komutu ve favicon tarama sonucunu tanır, başka hiçbir şeyi (ayarlar, şifreler, izinler gibi) kabul etmez
         sekme->webView->add_WebMessageReceived(
             Callback<ICoreWebView2WebMessageReceivedEventHandler>(
                 [this, yeniId](ICoreWebView2* gonderen, ICoreWebView2WebMessageReceivedEventArgs* argumanlar) -> HRESULT
@@ -1130,7 +1206,15 @@ void BrowserWindow::SekmeDenetleyicisiHazirlandi(ICoreWebView2Controller* denetl
                     LPWSTR mesajMetni = nullptr;
                     if (SUCCEEDED(argumanlar->TryGetWebMessageAsString(&mesajMetni)))
                     {
-                        OtomatikDoldurmaIsteginiIsle(yeniId, gercekKaynak, mesajMetni); // Mesaj, SADECE otomatik doldurma isteklerini tanıyan kendi özel işleyicisine gönderilir
+                        std::wstring mesajKopyasi = mesajMetni; // Aşağıdaki önek karşılaştırması için güvenli bir kopya alınır
+                        if (mesajKopyasi.rfind(L"favicon_hq_url|", 0) == 0) // Sayfanın kendi büyük ikonunun adresi bulunduysa, kendi özel işleyicisine gönderilir
+                        {
+                            FaviconHqIsteginiIsle(yeniId, gercekKaynak, mesajKopyasi);
+                        }
+                        else
+                        {
+                            OtomatikDoldurmaIsteginiIsle(yeniId, gercekKaynak, mesajKopyasi); // Diğer tüm mesajlar, SADECE otomatik doldurma isteklerini tanıyan kendi özel işleyicisine gönderilir
+                        }
                         CoTaskMemFree(mesajMetni);
                     }
                     return S_OK;
@@ -1208,6 +1292,35 @@ void BrowserWindow::SekmeDenetleyicisiHazirlandi(ICoreWebView2Controller* denetl
             );
         }
     }
+
+    // Sayfa tamamen yüklendiğinde, sayfanın kendi <link rel="icon"> / <link rel="apple-touch-icon"> etiketlerini tarayıp en büyük ikonu bulan, bulursa adresini native tarafa bildiren küçük bir betik enjekte edilir
+    // Bu, GetFavicon API'sinin verdiği küçük (genelde 16x16) ikon yerine, sitenin kendi sunduğu gerçek yüksek çözünürlüklü ikonu kullanabilmek içindir
+    // ÖNEMLİ: indirme burada (JS'te fetch() ile) YAPILMAZ, sadece URL native'e bildirilir; bu uygulamadaki sekmelerde fetch()'in hiçbir zaman sonuçlanmadığı (donduğu) gözlemlendi, bu yüzden asıl indirme native WinHTTP ile yapılır (bkz. FaviconHqIsteginiIsle)
+    // Bu betik, dahiliMi'den BAĞIMSIZ olarak HER sekmeye enjekte edilir: bir sekme "Yeni Sekme" (dahili) olarak başlasa bile kullanıcı adres çubuğuna yazarak normal bir siteye gidebilir, aynı WebView2 denetleyicisi kullanılmaya devam eder, bu yüzden betiğin baştan (sadece o anki dahiliMi durumuna göre) eklenip eklenmeyeceğine karar verilemez
+    static const wchar_t* faviconTaramaBetigi =
+        L"(function(){"
+        L"function tara(){try{"
+        L"var enIyiAdres=null;var enIyiBoyut=0;"
+        L"document.querySelectorAll('link[rel]').forEach(function(l){"
+        L"var rel=(l.rel||'').toLowerCase();"
+        L"if(rel.indexOf('icon')===-1)return;"
+        L"var boyut=32;"
+        L"var sizes=l.getAttribute('sizes');"
+        L"if(sizes){var e=sizes.match(/(\\d+)x(\\d+)/i);if(e)boyut=parseInt(e[1],10);}"
+        L"else if(rel.indexOf('apple-touch-icon')!==-1)boyut=180;"
+        L"if(boyut>enIyiBoyut){enIyiBoyut=boyut;enIyiAdres=l.href;}"
+        L"});"
+        L"if(!enIyiAdres||enIyiBoyut<32)return;"
+        L"window.chrome.webview.postMessage('favicon_hq_url|'+enIyiAdres);"
+        L"}catch(e){}}"
+        L"if(document.readyState==='complete'){tara();}else{window.addEventListener('load',tara);}"
+        L"})();";
+    sekme->webView->AddScriptToExecuteOnDocumentCreated(
+        faviconTaramaBetigi,
+        Callback<ICoreWebView2AddScriptToExecuteOnDocumentCreatedCompletedHandler>(
+            [](HRESULT sonuc, LPCWSTR betikId) -> HRESULT { return S_OK; }
+        ).Get()
+    );
 
     SekmeOlaylariniBagla(yeniId); // Bu sekmenin sayfa geçişi, başlık değişimi, çökme ve indirme olaylarını dinleyen işleyiciler bağlanır
 
@@ -1380,6 +1493,57 @@ void BrowserWindow::YedekSekmeyiGerekirseKapat()
     }
 
     // Burada m_yedekler.empty() kontrolü kasıtlı olarak yapılmaz, çünkü YedekHavuzuHicUyumayanSayisi sıfırdan büyük olduğu sürece havuz asla tamamen boşalmaz
+}
+
+// Bu fonksiyon, nadir kullanılan 5 panelden (DevTools, İzin, SiteBilgisi, Sertifika, Doldurma) şu an gizli olanlarını kontrol eder
+// Bir panel yeterince uzun süredir (60 saniye) gizliyse, denetleyicisi Close() edilip tuttuğu renderer süreci serbest bırakılır; bir dahaki ihtiyaçta ilgili Göster fonksiyonu tarafından lazy olarak yeniden oluşturulur
+// Bu fonksiyon da, YedekSekmeyiGerekirseKapat gibi, mevcut uyku zamanlayıcısı tarafından periyodik olarak çağrılır, ayrı bir zamanlayıcıya gerek kalmaz
+void BrowserWindow::GizliPanelleriGerekirseKapat()
+{
+    const ULONGLONG panelBosaZamanEsigiMs = 60ULL * 1000ULL; // Altmış saniyedir gizli olan bir panel, artık boşuna RAM tutuyor demektir
+    ULONGLONG suankiZaman = GetTickCount64(); // Şu anki an alınır
+
+    if (m_menuDenetleyici != nullptr && !m_hamburgerMenusuAcikMi && (suankiZaman - m_menuSonKapanmaZamani) > panelBosaZamanEsigiMs)
+    {
+        m_menuDenetleyici->Close();
+        m_menuDenetleyici = nullptr;
+        m_menuWebView = nullptr;
+    }
+
+    if (m_devToolsDenetleyici != nullptr && !m_devToolsAcikMi && (suankiZaman - m_devToolsSonGizlenmeZamani) > panelBosaZamanEsigiMs)
+    {
+        m_devToolsDenetleyici->Close(); // Denetleyici kapatılır, bu da tuttuğu süreç ve belleği serbest bırakır
+        m_devToolsDenetleyici = nullptr;
+        m_devToolsWebView = nullptr;
+    }
+
+    if (m_izinDenetleyici != nullptr && m_bekleyenIzinIstekleri.empty() && (suankiZaman - m_izinSonGizlenmeZamani) > panelBosaZamanEsigiMs)
+    {
+        m_izinDenetleyici->Close();
+        m_izinDenetleyici = nullptr;
+        m_izinWebView = nullptr;
+    }
+
+    if (m_sitePaneliDenetleyici != nullptr && !m_sitePaneliAcikMi && (suankiZaman - m_sitePaneliSonKapanmaZamani) > panelBosaZamanEsigiMs)
+    {
+        m_sitePaneliDenetleyici->Close();
+        m_sitePaneliDenetleyici = nullptr;
+        m_sitePaneliWebView = nullptr;
+    }
+
+    if (m_sertifikaDenetleyici != nullptr && m_bekleyenSertifikaHatalari.empty() && (suankiZaman - m_sertifikaSonGizlenmeZamani) > panelBosaZamanEsigiMs)
+    {
+        m_sertifikaDenetleyici->Close();
+        m_sertifikaDenetleyici = nullptr;
+        m_sertifikaWebView = nullptr;
+    }
+
+    if (m_doldurmaDenetleyici != nullptr && m_doldurmaSekmeId == -1 && (suankiZaman - m_doldurmaSonGizlenmeZamani) > panelBosaZamanEsigiMs)
+    {
+        m_doldurmaDenetleyici->Close();
+        m_doldurmaDenetleyici = nullptr;
+        m_doldurmaWebView = nullptr;
+    }
 }
 
 // Bu fonksiyon, verilen kimlik numarasına sahip sekmeyi sekme şeridinde seçili yapar, denetleyicisi zaten hazırsa ekrana da alır
@@ -1829,11 +1993,6 @@ void BrowserWindow::SekmeOlaylariniBagla(int sekmeId)
                         LPWSTR guncelAdres = nullptr; // Yüklenen sayfanın adresini tutacak değişken
                         guncelSekme->webView->get_Source(&guncelAdres); // Güncel adres okunur
                         Depolama::GecmiseEkle(guncelAdres, guncelSekme->baslik); // Bu ziyaret, geçmiş listesine kaydedilir (dahili tarayici.local sayfaları zaten Depolama tarafında otomatik olarak hariç tutulur)
-                        if (guncelAdres != nullptr && wcsncmp(guncelAdres, L"https://tarayici.local", 22) != 0) // Dahili sayfalar hariç, gerçek sitelerin ikonu şimdiden ısıtılır
-                        {
-                            // Google'ın favicon servisinden bu alan adının ikonu, sayfanın kendi içinde gizlice istenir, böylece tarayıcının paylaşılan HTTP önbelleğine düşer ve hızlı erişim sayfası açıldığında beklemeden görünür
-                            guncelSekme->webView->ExecuteScript(L"(function(){try{var i=new Image();i.src='https://www.google.com/s2/favicons?domain='+encodeURIComponent(location.hostname)+'&sz=64';}catch(e){}})();", nullptr);
-                        }
                         CoTaskMemFree(guncelAdres); // Ayrılan bellek serbest bırakılır
                     }
                 }
@@ -1996,7 +2155,25 @@ void BrowserWindow::SekmeOlaylariniBagla(int sekmeId)
                                 akis->Read(hamVeri.data(), boyut, &okunanBayt);
                                 hamVeri.resize(okunanBayt);
 
-                                guncelSekme2->favicon = L"data:image/png;base64," + Base64Kodla(hamVeri); // Ham PNG baytları, doğrudan bir <img>/arka plan resmine atanabilecek hazır veri adresine çevrilir
+                                LPWSTR guncelFaviconAdresi = nullptr; // Bu favicon'un ait olduğu sayfanın adresi, alan adını ayıklamak için okunur
+                                guncelSekme2->webView->get_Source(&guncelFaviconAdresi);
+                                std::wstring host = guncelFaviconAdresi ? HostCikar(guncelFaviconAdresi) : L"";
+                                if (guncelFaviconAdresi != nullptr) { CoTaskMemFree(guncelFaviconAdresi); }
+
+                                if (!host.empty() && Depolama::FaviconYuksekKaliteliMi(host)) // Bu site için zaten indirilmiş, yüksek kaliteli bir ikon varsa, native'in her ziyarette verdiği bu geçici küçük ikon onu EZMEZ, sekme şeridinde de doğrudan kaliteli olan gösterilir
+                                {
+                                    guncelSekme2->favicon = Depolama::FaviconOku(host);
+                                }
+                                else
+                                {
+                                    // Site genelde küçük (16x16/32x32) bir ikon sunduğu için, kaydetmeden önce xBRZ ile 64 piksele kaliteli bir şekilde büyütülür (bkz. FaviconXbrzIleBuyut)
+                                    // Büyütme başarısız olursa (örn. WIC/xBRZ bu veriyi işleyemezse), ham veri olduğu gibi kullanılır, favicon tamamen kaybolmaz
+                                    std::vector<uint8_t> buyutulmusVeri = FaviconXbrzIleBuyut(hamVeri, 64);
+                                    const std::vector<uint8_t>& kaydedilecekVeri = buyutulmusVeri.empty() ? hamVeri : buyutulmusVeri;
+                                    guncelSekme2->favicon = L"data:image/png;base64," + Base64Kodla(kaydedilecekVeri); // Ham PNG baytları, doğrudan bir <img>/arka plan resmine atanabilecek hazır veri adresine çevrilir
+                                    // Yakalanan geçici favicon, alan adına göre kalıcı önbelleğe kaydedilir (yuksekKaliteliMi=false), böylece yer imleri ve hızlı erişim kutucukları en azından bir şey gösterebilir, hiç üçüncü tarafa gidilmez
+                                    Depolama::FaviconKaydet(host, guncelSekme2->favicon, false);
+                                }
                                 SekmeListesiniGonder(); // Yeni favicon'un sekme şeridinde görünmesi için liste tekrar gönderilir
                                 return S_OK;
                             }
@@ -3287,7 +3464,7 @@ void BrowserWindow::DahiliSayfaMesajiIsle(int sekmeId, const std::wstring& mesaj
             {
                 if (kayit.kartSahibi == kartSahibi && kayit.eklenmeZamani == eklenmeZamani)
                 {
-                    duzNumara = OtomatikDoldurmaKasasi::KartNumarasiniCoz(kayit.kartNumarasiSifreli);
+                    duzNumara = OtomatikDoldurmaKasasi::DuzMetniCoz(kayit.kartNumarasiSifreli);
                     break;
                 }
             }
@@ -3383,8 +3560,10 @@ void BrowserWindow::MenuPaneliKoseleriniYuvarlaYap(const RECT& menuAlaniIstemciK
 // Bu fonksiyon, hamburger menü panelini açar: boyutunu/konumunu hesaplayıp görünür yapar, güncel RAM ve yakınlaştırma bilgisini gönderir
 void BrowserWindow::MenuyuAc()
 {
-    if (m_menuDenetleyici == nullptr) // Denetleyici henüz hazır değilse (program yeni açılmışsa) hiçbir şey yapılamaz
+    if (m_menuDenetleyici == nullptr) // Denetleyici henüz hazır değilse (hiç açılmadıysa veya uzun süre boşta kalıp lazy-close ile kapatıldıysa), lazy olarak şimdi oluşturulur
     {
+        m_menuGosterilmekIsteniyor = true; // Oluşturma tamamlanınca bu fonksiyon tekrar çağrılıp menü gerçekten açılacak
+        MenuWebViewOlustur();
         return;
     }
 
@@ -3471,14 +3650,17 @@ static std::string YerelHttpGet(int port, const std::wstring& yol, int zamanAsim
 // Bu fonksiyon, F12 tuşuna basıldığında çağrılır, DevTools paneli kapalıysa açar, açıksa kapatır
 void BrowserWindow::DevToolsAcKapat()
 {
-    if (m_devToolsDenetleyici == nullptr) // Denetleyici henüz hazır değilse (program yeni açılmışsa) hiçbir şey yapılamaz
+    if (m_devToolsDenetleyici == nullptr) // Denetleyici henüz hazır değilse (program hiç F12'ye basılmadıysa veya uzun süre boşta kalıp lazy-close ile kapatıldıysa), lazy olarak şimdi oluşturulur
     {
+        m_devToolsGosterilmekIsteniyor = true; // Oluşturma tamamlanınca bu fonksiyon tekrar çağrılıp panel gerçekten açılacak
+        DevToolsWebViewOlustur();
         return;
     }
 
     if (m_devToolsAcikMi) // Panel açıksa, bu basış onu kapatma isteğidir
     {
         m_devToolsAcikMi = false;
+        m_devToolsSonGizlenmeZamani = GetTickCount64(); // Uzun süre tekrar açılmazsa GizliPanelleriGerekirseKapat bu zaman damgasına bakıp denetleyiciyi kapatır
         m_devToolsDenetleyici->put_IsVisible(FALSE); // Panel gizlenir
         m_devToolsWebView->Navigate(L"about:blank"); // İçerik boşaltılır, böylece panel bir dahaki açılışa kadar eski bir sekmenin hata ayıklama bağlantısını açık tutmaz
         BoyutlariGuncelle(); // Aktif sekmenin içerik alanı, panelin bıraktığı boşluğu geri kaplayacak şekilde genişletilir
@@ -3551,13 +3733,19 @@ void BrowserWindow::DevToolsAcKapat()
 // "en eski" bekleyen istek gösterilir, m_bekleyenIzinIstekleri bir std::map olduğu ve kimlik numaraları sırayla arttığı için, begin() her zaman en eski (ilk gelen) isteği verir
 void BrowserWindow::IzinBildirimPanelindekiIstegiGuncelle()
 {
-    if (m_izinDenetleyici == nullptr) // Denetleyici henüz hazır değilse hiçbir şey yapılamaz
+    if (m_izinDenetleyici == nullptr) // Denetleyici henüz hazır değilse (hiç izin istenmediyse veya uzun süre boşta kalıp lazy-close ile kapatıldıysa)
     {
+        if (m_bekleyenIzinIstekleri.empty()) // Gösterilecek bekleyen bir istek de yoksa, oluşturmaya hiç gerek yoktur
+        {
+            return;
+        }
+        IzinWebViewOlustur(); // Bekleyen bir istek varsa, denetleyici lazy olarak oluşturulur; oluşturma tamamlanınca bu fonksiyon tekrar çağrılıp panel gerçekten gösterilecek
         return;
     }
 
     if (m_bekleyenIzinIstekleri.empty()) // Gösterilecek bekleyen bir istek yoksa
     {
+        m_izinSonGizlenmeZamani = GetTickCount64(); // Uzun süre tekrar istek gelmezse GizliPanelleriGerekirseKapat bu zaman damgasına bakıp denetleyiciyi kapatır
         m_izinDenetleyici->put_IsVisible(FALSE); // Panel gizlenir
         return;
     }
@@ -3613,8 +3801,10 @@ void BrowserWindow::IzinIstegiYanitla(int istekId, bool izinVerildi, bool hatirl
 // Bu fonksiyon, site bilgisi panelini aktif sekmenin bilgileriyle açar
 void BrowserWindow::SiteBilgisiPaneliniAc()
 {
-    if (m_sitePaneliDenetleyici == nullptr) // Denetleyici henüz hazır değilse (program yeni açılmışsa) hiçbir şey yapılamaz
+    if (m_sitePaneliDenetleyici == nullptr) // Denetleyici henüz hazır değilse (hiç açılmadıysa veya uzun süre boşta kalıp lazy-close ile kapatıldıysa), lazy olarak şimdi oluşturulur
     {
+        m_sitePaneliGosterilmekIsteniyor = true; // Oluşturma tamamlanınca bu fonksiyon tekrar çağrılıp panel gerçekten açılacak
+        SiteBilgisiWebViewOlustur();
         return;
     }
 
@@ -4034,13 +4224,19 @@ static std::wstring OleTarihiniMetneCevir(double oleTarihi)
 // Bu fonksiyon, gösterilecek bekleyen bir sertifika hatası varsa, sertifika panelini o hatanın bilgileriyle gösterir, hiç bekleyen hata yoksa paneli gizler
 void BrowserWindow::SertifikaPanelindekiHatayiGuncelle()
 {
-    if (m_sertifikaDenetleyici == nullptr) // Denetleyici henüz hazır değilse hiçbir şey yapılamaz
+    if (m_sertifikaDenetleyici == nullptr) // Denetleyici henüz hazır değilse (hiç sertifika hatasıyla karşılaşılmadıysa veya uzun süre boşta kalıp lazy-close ile kapatıldıysa)
     {
+        if (m_bekleyenSertifikaHatalari.empty()) // Gösterilecek bekleyen bir hata da yoksa, oluşturmaya hiç gerek yoktur
+        {
+            return;
+        }
+        SertifikaWebViewOlustur(); // Bekleyen bir hata varsa, denetleyici lazy olarak oluşturulur; oluşturma tamamlanınca bu fonksiyon tekrar çağrılıp panel gerçekten gösterilecek
         return;
     }
 
     if (m_bekleyenSertifikaHatalari.empty()) // Gösterilecek bekleyen bir hata yoksa
     {
+        m_sertifikaSonGizlenmeZamani = GetTickCount64(); // Uzun süre tekrar hata gelmezse GizliPanelleriGerekirseKapat bu zaman damgasına bakıp denetleyiciyi kapatır
         m_sertifikaDenetleyici->put_IsVisible(FALSE); // Panel gizlenir
         return;
     }
@@ -4164,6 +4360,164 @@ static std::vector<std::wstring> ResimlerKlasorunuTara(const std::wstring& klaso
         FindClose(arama);
     }
     return resimYollari;
+}
+
+// Bu fonksiyon, ham bir resim bayt dizisini (PNG, ICO veya JPEG olabilir, WIC içeriğe bakarak kendisi anlar) bellekten WIC ile decode eder, istenen kare kenar boyutuna ölçekler ve sonucu PNG baytları olarak belleğe kodlar
+// Sitenin kendi büyük ikonunu (apple-touch-icon vb.) sabit bir boyuta normalize etmek için kullanılır; hiçbir durumda üçüncü bir tarafa istek atılmaz, sadece zaten elde bulunan baytlar işlenir
+// Kaynak, hedef kenardan büyükse Fant filtresi (projede KucukOnizlemeOlustur'da da kullanılan, küçültmede en kaliteli filtre), küçükse Cubic filtresi (büyütmede daha net sonuç verir) kullanılır
+static std::vector<uint8_t> ResimBaytDiziyiBoyutlandir(const std::vector<uint8_t>& kaynakBaytlar, UINT hedefKenar)
+{
+    if (kaynakBaytlar.empty()) { return {}; } // İşlenecek veri yoksa hemen boş sonuç döndürülür
+
+    ComPtr<IWICImagingFactory> fabrika;
+    if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&fabrika)))) { return {}; }
+
+    ComPtr<IWICStream> girdiAkisi; // Kaynak baytlar, dosyaya hiç yazılmadan doğrudan bellekten bir akış olarak sunulur
+    if (FAILED(fabrika->CreateStream(&girdiAkisi))) { return {}; }
+    if (FAILED(girdiAkisi->InitializeFromMemory(const_cast<BYTE*>(kaynakBaytlar.data()), static_cast<DWORD>(kaynakBaytlar.size())))) { return {}; }
+
+    ComPtr<IWICBitmapDecoder> cozucu; // Format belirtilmez, WIC içeriğe bakıp PNG/ICO/JPEG hangisiyse kendisi anlar
+    if (FAILED(fabrika->CreateDecoderFromStream(girdiAkisi.Get(), nullptr, WICDecodeMetadataCacheOnDemand, &cozucu))) { return {}; }
+
+    ComPtr<IWICBitmapFrameDecode> kare;
+    if (FAILED(cozucu->GetFrame(0, &kare))) { return {}; } // ICO dosyaları birden fazla kare içerebilir, en büyük/ilk kare kullanılır
+
+    UINT genislik = 0, yukseklik = 0;
+    kare->GetSize(&genislik, &yukseklik);
+    if (genislik == 0 || yukseklik == 0) { return {}; }
+
+    bool buyutuluyorMu = hedefKenar > (genislik > yukseklik ? genislik : yukseklik); // Kaynak, hedeften küçükse büyütme, büyükse küçültme yapılacaktır
+
+    ComPtr<IWICBitmapScaler> olcekleyici;
+    if (FAILED(fabrika->CreateBitmapScaler(&olcekleyici))) { return {}; }
+    if (FAILED(olcekleyici->Initialize(kare.Get(), hedefKenar, hedefKenar, buyutuluyorMu ? WICBitmapInterpolationModeCubic : WICBitmapInterpolationModeFant))) { return {}; }
+
+    ComPtr<IWICFormatConverter> donusturucu;
+    if (FAILED(fabrika->CreateFormatConverter(&donusturucu))) { return {}; }
+    if (FAILED(donusturucu->Initialize(olcekleyici.Get(), GUID_WICPixelFormat32bppBGRA, WICBitmapDitherTypeNone, nullptr, 0.0, WICBitmapPaletteTypeCustom))) { return {}; } // Favicon'lar şeffaf olabileceği için alfa kanalı korunur, KucukOnizlemeOlustur'daki JPEG'in aksine burada 24bpp'ye düşülmez
+
+    ComPtr<IStream> cikisAkisi; // Sonuç, dosyaya değil doğrudan belleğe PNG olarak kodlanacak
+    if (FAILED(CreateStreamOnHGlobal(nullptr, TRUE, &cikisAkisi))) { return {}; }
+
+    ComPtr<IWICBitmapEncoder> kodlayici;
+    if (FAILED(fabrika->CreateEncoder(GUID_ContainerFormatPng, nullptr, &kodlayici))) { return {}; }
+    if (FAILED(kodlayici->Initialize(cikisAkisi.Get(), WICBitmapEncoderNoCache))) { return {}; }
+
+    ComPtr<IWICBitmapFrameEncode> kareKodlama;
+    if (FAILED(kodlayici->CreateNewFrame(&kareKodlama, nullptr))) { return {}; }
+    if (FAILED(kareKodlama->Initialize(nullptr))) { return {}; }
+    if (FAILED(kareKodlama->SetSize(hedefKenar, hedefKenar))) { return {}; }
+    WICPixelFormatGUID format = GUID_WICPixelFormat32bppBGRA;
+    if (FAILED(kareKodlama->SetPixelFormat(&format))) { return {}; }
+    if (FAILED(kareKodlama->WriteSource(donusturucu.Get(), nullptr))) { return {}; }
+    if (FAILED(kareKodlama->Commit())) { return {}; }
+    if (FAILED(kodlayici->Commit())) { return {}; }
+
+    STATSTG istatistik{};
+    cikisAkisi->Stat(&istatistik, STATFLAG_NONAME);
+    ULONG boyut = static_cast<ULONG>(istatistik.cbSize.QuadPart);
+    if (boyut == 0) { return {}; }
+
+    LARGE_INTEGER sifirKonum{};
+    cikisAkisi->Seek(sifirKonum, STREAM_SEEK_SET, nullptr);
+    std::vector<uint8_t> sonuc(boyut);
+    ULONG okunanBayt = 0;
+    cikisAkisi->Read(sonuc.data(), boyut, &okunanBayt);
+    sonuc.resize(okunanBayt);
+    return sonuc;
+}
+
+// Bu fonksiyon, bir favicon'u xBRZ pixel-art büyütme algoritmasıyla hedef kare boyuta getirir (bkz. thirdparty/xbrz)
+// xBRZ, genel amaçlı Cubic/Fant gibi filtrelerin aksine kenarları ve şekilleri tanıyıp yeniden çizer, bu yüzden az renkli/net kenarlı ikon ve logolarda çok daha kaliteli bir büyütme sonucu verir
+// Kaynak zaten hedeften büyük/eşitse büyütmeye hiç gerek yoktur, bu durumda doğrudan ResimBaytDiziyiBoyutlandir'a (basit WIC küçültme) devredilir
+static std::vector<uint8_t> FaviconXbrzIleBuyut(const std::vector<uint8_t>& kaynakBaytlar, UINT hedefKenar)
+{
+    if (kaynakBaytlar.empty()) { return {}; }
+
+    ComPtr<IWICImagingFactory> fabrika;
+    if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&fabrika)))) { return {}; }
+
+    ComPtr<IWICStream> girdiAkisi;
+    if (FAILED(fabrika->CreateStream(&girdiAkisi))) { return {}; }
+    if (FAILED(girdiAkisi->InitializeFromMemory(const_cast<BYTE*>(kaynakBaytlar.data()), static_cast<DWORD>(kaynakBaytlar.size())))) { return {}; }
+
+    ComPtr<IWICBitmapDecoder> cozucu;
+    if (FAILED(fabrika->CreateDecoderFromStream(girdiAkisi.Get(), nullptr, WICDecodeMetadataCacheOnDemand, &cozucu))) { return {}; }
+
+    ComPtr<IWICBitmapFrameDecode> kare;
+    if (FAILED(cozucu->GetFrame(0, &kare))) { return {}; }
+
+    UINT genislik = 0, yukseklik = 0;
+    kare->GetSize(&genislik, &yukseklik);
+    if (genislik == 0 || yukseklik == 0) { return {}; }
+
+    if (genislik >= hedefKenar && yukseklik >= hedefKenar) // Kaynak zaten yeterince büyükse, xBRZ'ye hiç gerek yoktur
+    {
+        return ResimBaytDiziyiBoyutlandir(kaynakBaytlar, hedefKenar);
+    }
+
+    ComPtr<IWICFormatConverter> donusturucu;
+    if (FAILED(fabrika->CreateFormatConverter(&donusturucu))) { return {}; }
+    if (FAILED(donusturucu->Initialize(kare.Get(), GUID_WICPixelFormat32bppBGRA, WICBitmapDitherTypeNone, nullptr, 0.0, WICBitmapPaletteTypeCustom))) { return {}; } // xBRZ'nin "ARGB" biçimi, little-endian makinelerde tam olarak bu BGRA bayt sırasına karşılık gelir
+
+    std::vector<uint32_t> kaynakPiksel(static_cast<size_t>(genislik) * yukseklik); // Her piksel, dört baytlık (BGRA) tek bir sayı olarak tutulur
+    UINT adim = genislik * 4; // Her satırın bayt cinsinden genişliği
+    if (FAILED(donusturucu->CopyPixels(nullptr, adim, static_cast<UINT>(kaynakPiksel.size() * 4), reinterpret_cast<BYTE*>(kaynakPiksel.data())))) { return {}; }
+
+    UINT buyukKenar = (genislik > yukseklik) ? genislik : yukseklik;
+    size_t faktor = 2; // xBRZ sadece 2 ile 6 arası tam sayı katlarını destekler
+    while (faktor < 6 && buyukKenar * faktor < hedefKenar) { faktor++; } // Hedefe ulaşan (veya en azından 6x'e kadar yaklaşan) en küçük kat seçilir
+
+    UINT xbrzGenislik = genislik * static_cast<UINT>(faktor);
+    UINT xbrzYukseklik = yukseklik * static_cast<UINT>(faktor);
+    std::vector<uint32_t> buyutulmusPiksel(static_cast<size_t>(xbrzGenislik) * xbrzYukseklik);
+    xbrz::scale(faktor, kaynakPiksel.data(), buyutulmusPiksel.data(), static_cast<int>(genislik), static_cast<int>(yukseklik), xbrz::ColorFormat::ARGB);
+
+    ComPtr<IWICBitmap> xbrzBitmap; // xBRZ'nin ürettiği ham piksel arabelleği, diske hiç yazılmadan doğrudan bir WIC bitmap kaynağına sarmalanır
+    if (FAILED(fabrika->CreateBitmapFromMemory(xbrzGenislik, xbrzYukseklik, GUID_WICPixelFormat32bppBGRA, xbrzGenislik * 4, static_cast<UINT>(buyutulmusPiksel.size() * 4), reinterpret_cast<BYTE*>(buyutulmusPiksel.data()), &xbrzBitmap))) { return {}; }
+
+    ComPtr<IWICBitmapSource> sonKaynak = xbrzBitmap;
+    if (xbrzGenislik != hedefKenar || xbrzYukseklik != hedefKenar) // xBRZ'nin tam katları, hedef boyuta birebir denk gelmeyebilir (örn. kaynak 10x10 ise 4x ile 40x40 olur), bu durumda son bir küçültme adımıyla tam hedefe normalize edilir
+    {
+        ComPtr<IWICBitmapScaler> sonOlcekleyici;
+        if (FAILED(fabrika->CreateBitmapScaler(&sonOlcekleyici))) { return {}; }
+        if (FAILED(sonOlcekleyici->Initialize(xbrzBitmap.Get(), hedefKenar, hedefKenar, WICBitmapInterpolationModeFant))) { return {}; } // Kat seçimi xBRZ çıktısının her zaman hedeften büyük/eşit olmasını garantilediği için burada sadece küçültme olur
+        sonKaynak = sonOlcekleyici;
+    }
+
+    ComPtr<IWICFormatConverter> sonDonusturucu; // CreateNewFrame->WriteSource bazı kaynak türlerinde doğrudan format uyuşmazlığı verebildiği için, son kaynak tekrar aynı formata (BGRA32) sabitlenir
+    if (FAILED(fabrika->CreateFormatConverter(&sonDonusturucu))) { return {}; }
+    if (FAILED(sonDonusturucu->Initialize(sonKaynak.Get(), GUID_WICPixelFormat32bppBGRA, WICBitmapDitherTypeNone, nullptr, 0.0, WICBitmapPaletteTypeCustom))) { return {}; }
+
+    ComPtr<IStream> cikisAkisi;
+    if (FAILED(CreateStreamOnHGlobal(nullptr, TRUE, &cikisAkisi))) { return {}; }
+
+    ComPtr<IWICBitmapEncoder> kodlayici;
+    if (FAILED(fabrika->CreateEncoder(GUID_ContainerFormatPng, nullptr, &kodlayici))) { return {}; }
+    if (FAILED(kodlayici->Initialize(cikisAkisi.Get(), WICBitmapEncoderNoCache))) { return {}; }
+
+    ComPtr<IWICBitmapFrameEncode> kareKodlama;
+    if (FAILED(kodlayici->CreateNewFrame(&kareKodlama, nullptr))) { return {}; }
+    if (FAILED(kareKodlama->Initialize(nullptr))) { return {}; }
+    if (FAILED(kareKodlama->SetSize(hedefKenar, hedefKenar))) { return {}; }
+    WICPixelFormatGUID format = GUID_WICPixelFormat32bppBGRA;
+    if (FAILED(kareKodlama->SetPixelFormat(&format))) { return {}; }
+    if (FAILED(kareKodlama->WriteSource(sonDonusturucu.Get(), nullptr))) { return {}; }
+    if (FAILED(kareKodlama->Commit())) { return {}; }
+    if (FAILED(kodlayici->Commit())) { return {}; }
+
+    STATSTG istatistik{};
+    cikisAkisi->Stat(&istatistik, STATFLAG_NONAME);
+    ULONG boyut = static_cast<ULONG>(istatistik.cbSize.QuadPart);
+    if (boyut == 0) { return {}; }
+
+    LARGE_INTEGER sifirKonum{};
+    cikisAkisi->Seek(sifirKonum, STREAM_SEEK_SET, nullptr);
+    std::vector<uint8_t> sonuc(boyut);
+    ULONG okunanBayt = 0;
+    cikisAkisi->Read(sonuc.data(), boyut, &okunanBayt);
+    sonuc.resize(okunanBayt);
+    return sonuc;
 }
 
 // Bu fonksiyon, verilen kaynak resmi WIC (Windows Imaging Component) ile okuyup, en uzun kenarı azamiKenar pikseli aşmayacak şekilde küçültür ve JPEG olarak hedef dosyaya yazar
@@ -4310,6 +4664,20 @@ std::wstring BrowserWindow::RastgeleKlasorResmiSec()
     return secilenYol;
 }
 
+// Bu fonksiyon, verilen metnin FNV-1a özetini onaltılık bir metin olarak döndürür, arka plan önbellek dosyalarına orijinal yolla çakışmayan sabit bir ad vermek için kullanılır
+static std::wstring BasitYolOzetiHesapla(const std::wstring& metin)
+{
+    uint64_t ozet = 14695981039346656037ULL; // FNV-1a 64 bit başlangıç değeri
+    for (wchar_t karakter : metin)
+    {
+        ozet ^= static_cast<uint64_t>(karakter);
+        ozet *= 1099511628211ULL; // FNV-1a 64 bit çarpanı
+    }
+    wchar_t arabellek[17];
+    swprintf_s(arabellek, L"%016llx", ozet);
+    return arabellek;
+}
+
 // Bu fonksiyon, kullanıcının seçtiği özel arka plan resmini diskten okur, Base64 ile kodlayıp bir "data:" adresi olarak verilen sekmeye gönderir, kullanıcı elle bir resim seçmediyse "resimler" klasöründen rastgele bir resim denenir, o da yoksa boş bir adres gönderilir
 void BrowserWindow::YeniSekmeArkaPlaniniGonder(int sekmeId)
 {
@@ -4321,7 +4689,27 @@ void BrowserWindow::YeniSekmeArkaPlaniniGonder(int sekmeId)
         return;
     }
 
-    std::ifstream dosya(yol, std::ios::binary | std::ios::ate); // Dosya, ham baytlar olarak ve sonundan (ate) açılır, böylece boyutu hemen bilinir
+    // Kullanıcı fotoğrafları (özellikle "resimler" klasöründeki örnekler) genelde 2-6 MB'lık, binlerce piksel kenarlı dosyalardır
+    // Bunları doğrudan CSS arka planı olarak tam çözünürlükte göstermek, Chromium'un bu resmi ham piksel olarak decode edip bellekte (dosya boyutunun kat kat üstünde RAM) tutmasına yol açıyordu
+    // Galerinin ".thumbs" önizlemelerindekiyle AYNI mantıkla, burada da ekrana yetecek kadar (azami 2048 piksel kenar) küçültülmüş bir kopya diskte önbelleğe alınır ve bir daha asla yeniden hesaplanmaz
+    // Önbellek, kullanıcının verisi klasöründe tutulur (kaynak resim "resimler" klasörü dışında, elle seçilmiş herhangi bir dosya da olabilir), dosya adı kaynağın tam yolunun özetiyle belirlenir
+    std::wstring onbellekKlasoru = VeriKlasoruAl() + L"\\arkaplan-onbellek";
+    CreateDirectoryW(onbellekKlasoru.c_str(), nullptr); // Klasör zaten varsa bu çağrı sessizce başarısız olur, bir sorun oluşturmaz
+    std::wstring onbellekYolu = onbellekKlasoru + L"\\" + BasitYolOzetiHesapla(yol) + L".jpg";
+
+    WIN32_FIND_DATAW onbellekBilgisi;
+    HANDLE onbellekTanitici = FindFirstFileW(onbellekYolu.c_str(), &onbellekBilgisi);
+    bool onbellekVarMi = (onbellekTanitici != INVALID_HANDLE_VALUE);
+    if (onbellekVarMi) { FindClose(onbellekTanitici); }
+
+    if (!onbellekVarMi) // Bu kaynağın küçültülmüş kopyası daha önce üretilmediyse, şimdi üretilip diske yazılır
+    {
+        onbellekVarMi = KucukOnizlemeOlustur(yol, onbellekYolu, 2048);
+    }
+
+    std::wstring gonderilecekYol = onbellekVarMi ? onbellekYolu : yol; // Küçültme başarısız olursa (örn. desteklenmeyen bir biçim), son çare olarak orijinal dosya gönderilir
+
+    std::ifstream dosya(gonderilecekYol, std::ios::binary | std::ios::ate); // Dosya, ham baytlar olarak ve sonundan (ate) açılır, böylece boyutu hemen bilinir
     if (!dosya) // Dosya artık yoksa (örneğin kullanıcı taşımış/silmişse)
     {
         SekmeyeMesajGonder(sekmeId, L"{\"type\":\"newtabbackground\",\"dataUrl\":null}");
@@ -4334,7 +4722,7 @@ void BrowserWindow::YeniSekmeArkaPlaniniGonder(int sekmeId)
     std::vector<uint8_t> hamVeri(static_cast<size_t>(boyut)); // Dosyanın tamamını alacak büyüklükte bir arabellek ayrılır
     dosya.read(reinterpret_cast<char*>(hamVeri.data()), boyut); // Dosyanın tüm içeriği okunur
 
-    std::wstring dataUrl = L"data:" + GorselMimeTuruTahminEt(yol) + L";base64," + Base64Kodla(hamVeri); // Ham baytlar, tarayıcıların doğrudan bir <img> kaynağı olarak kullanabileceği bir "data:" adresine çevrilir
+    std::wstring dataUrl = L"data:" + GorselMimeTuruTahminEt(gonderilecekYol) + L";base64," + Base64Kodla(hamVeri); // Ham baytlar, tarayıcıların doğrudan bir <img> kaynağı olarak kullanabileceği bir "data:" adresine çevrilir
     SekmeyeMesajGonder(sekmeId, L"{\"type\":\"newtabbackground\",\"dataUrl\":\"" + dataUrl + L"\"}");
 }
 
@@ -4364,6 +4752,50 @@ static bool AyniSiteMi(const std::wstring& host, const std::wstring& kayitliSite
     return !a.empty() && !b.empty() && a == b; // Tam eşleşme aranır, boş bir değer asla eşleşmez
 }
 
+// Bu fonksiyon, sayfaya enjekte edilen favicon tarama betiğinden gelen "favicon_hq_url|<adres>" mesajını işler
+// Betik, sayfanın kendi <link rel=icon/apple-touch-icon> etiketlerinden bulduğu büyük ikonun ADRESİNİ bildirir, indirmeyi KENDİSİ yapmaz
+// gercekKaynakAdresi, OtomatikDoldurmaIsteginiIsle'daki aynı güvenlik ilkesiyle, WebView2'nin kendi bildirdiği gerçek kaynaktır, sayfanın mesaj içine koyduğu bir veri değildir
+void BrowserWindow::FaviconHqIsteginiIsle(int sekmeId, const std::wstring& gercekKaynakAdresi, const std::wstring& mesaj)
+{
+    std::wstring ikonAdresi = mesaj.substr(15); // "favicon_hq_url|" önekinden (on beş karakter) sonraki kısım, indirilecek ikonun tam adresidir
+    if (ikonAdresi.rfind(L"https://", 0) != 0) { return; } // Sadece HTTPS adresleri indirilir, http:// veya başka bir şema reddedilir
+
+    size_t semaSonrasi = 8; // "https://" metninin uzunluğu
+    size_t yolBasi = ikonAdresi.find(L'/', semaSonrasi);
+    std::wstring host = (yolBasi == std::wstring::npos) ? ikonAdresi.substr(semaSonrasi) : ikonAdresi.substr(semaSonrasi, yolBasi - semaSonrasi);
+    std::wstring yol = (yolBasi == std::wstring::npos) ? L"/" : ikonAdresi.substr(yolBasi);
+    if (host.empty()) { return; }
+
+    const long FaviconTazelikEsigiSaniye = 24 * 60 * 60; // Bir sitenin büyük ikonu, en fazla günde bir kez yeniden indirilir; aynı siteye tekrar tekrar girmek her seferinde ağ isteği atılmasına sebep olmaz
+    if (Depolama::FaviconYuksekKaliteliVeTazeMi(HostCikar(gercekKaynakAdresi), FaviconTazelikEsigiSaniye)) // Bu sayfanın alan adı için, son 24 saat içinde zaten yüksek kaliteli bir ikon indirilmişse, tekrar indirilmez
+    {
+        return;
+    }
+
+    // İndirme, sayfanın kendi fetch() API'si bu uygulamadaki sekmelerde hiçbir zaman sonuçlanmadığı (gözlemlenmiş bir donma) için, doğrudan native WinHTTP ile, arayüzün donmaması adına ayrı bir iş parçacığında yapılır
+    HWND pencere = m_pencere;
+    std::shared_ptr<bool> gecerlilikBayragi = m_pencereGecerliMi;
+    std::wstring kaynakKopya = gercekKaynakAdresi;
+    std::thread([pencere, sekmeId, kaynakKopya, host, yol, gecerlilikBayragi]()
+    {
+        FaviconHqIndirmeSonucu* sonuc = new FaviconHqIndirmeSonucu();
+        sonuc->sekmeId = sekmeId;
+        sonuc->gercekKaynakAdresi = kaynakKopya;
+
+        std::vector<char> hamBaytlar = UzakHttpsGetIkili(host, yol, 8000);
+        sonuc->veriBaytlari.assign(hamBaytlar.begin(), hamBaytlar.end());
+
+        if (*gecerlilikBayragi)
+        {
+            PostMessageW(pencere, FaviconHqIndirmeSonucuMesaji, 0, reinterpret_cast<LPARAM>(sonuc));
+        }
+        else
+        {
+            delete sonuc; // Pencere bu sırada kapatılmaya başladıysa, sonuç kimseye teslim edilmeden serbest bırakılır
+        }
+    }).detach();
+}
+
 // Bu fonksiyon, bir sayfadaki şifre alanına tıklanınca gelen (ayrıcalıksız) "autofill_check" mesajını işler
 // gercekKaynakAdresi, WebView2'nin kendi bildirdiği GERÇEK adrestir, sayfanın mesaj içine koyduğu bir veri değildir, bu yüzden güvenle kullanılabilir
 void BrowserWindow::OtomatikDoldurmaIsteginiIsle(int sekmeId, const std::wstring& gercekKaynakAdresi, const std::wstring& mesaj)
@@ -4372,8 +4804,12 @@ void BrowserWindow::OtomatikDoldurmaIsteginiIsle(int sekmeId, const std::wstring
     {
         return;
     }
-    if (m_doldurmaDenetleyici == nullptr) // Panel henüz hazır değilse gösterilecek bir şey yoktur
+    if (m_doldurmaDenetleyici == nullptr) // Denetleyici henüz hazır değilse (hiç şifre alanına tıklanmadıysa veya uzun süre boşta kalıp lazy-close ile kapatıldıysa), lazy olarak şimdi oluşturulur
     {
+        m_doldurmaBekleyenSekmeId = sekmeId; // Oluşturma tamamlanınca bu istek aynı parametrelerle tekrar işlenecek
+        m_doldurmaBekleyenKaynak = gercekKaynakAdresi;
+        m_doldurmaBekleyenMesaj = mesaj;
+        DoldurmaWebViewOlustur();
         return;
     }
 
@@ -4449,6 +4885,10 @@ void BrowserWindow::DoldurmaPaneliniKapat()
     if (m_doldurmaDenetleyici != nullptr)
     {
         m_doldurmaDenetleyici->put_IsVisible(FALSE);
+    }
+    if (m_doldurmaSekmeId != -1) // Panel gerçekten açıkken kapatılıyorsa (zaten kapalıyken tekrar çağrılması zamanı yanlışlıkla ileri almaz)
+    {
+        m_doldurmaSonGizlenmeZamani = GetTickCount64(); // Uzun süre tekrar açılmazsa GizliPanelleriGerekirseKapat bu zaman damgasına bakıp denetleyiciyi kapatır
     }
     m_doldurmaSekmeId = -1;
     m_doldurmaHost.clear();
@@ -4811,6 +5251,7 @@ void BrowserWindow::VeriTemizle(int sekmeId, const std::wstring& zamanKodu, cons
     if (gecmisSeciliMi) // Eğer "Gezinme geçmişi" kategorisi seçildiyse, bizim kendi history.json dosyamız da aynı zaman aralığına göre temizlenir
     {
         Depolama::GecmisiTemizle(zamanKodu == L"tum" ? L"" : ZamanTIsoyaCevir(baslangic));
+        Depolama::FaviconOnbellegiTemizle(); // favicon-onbellek.txt da hangi alan adının ne zaman ziyaret edildiğini tuttuğu için geçmişle birlikte temizlenir
     }
     if (sifreSeciliMi) // Eğer "Şifreler" kategorisi seçildiyse, DPAPI şifre kasası tamamen temizlenir (zaman aralığı şifre kayıtlarına uygulanmaz, hepsi birden silinir)
     {
@@ -4908,6 +5349,21 @@ void BrowserWindow::BookmarkBariGuncelleVeGonder()
     std::vector<SayfaKaydi> liste = Depolama::YerImleriniOku(); // Yer imleri diskten okunur
     std::wstring mesaj = L"{\"type\":\"bookmarkbar\",\"entries\":" + SayfaKayitlariniJsonYap(liste) + L"}"; // Liste, bir JSON dizisi olarak sarmalanır
     ToolbaraMesajGonder(mesaj); // Hazırlanan mesaj toolbar arayüzüne gönderilir
+}
+
+// Bu fonksiyon, en çok ziyaret edilen siteler listesini (favicon'lar dahil) yeniden hesaplayıp, şu an açık olan TÜM dahili sekmelere (hızlı erişim sayfaları) tekrar gönderir
+// Bir favicon, sayfa ilk açıldıktan BİR SÜRE SONRA (favicon tarama betiğinin sonucu gecikmeli geldiğinde) güncellenirse, zaten açık duran bir hızlı erişim sayfası bunu kendiliğinden görmez, bu fonksiyon o sayfaya haber vermek için kullanılır
+void BrowserWindow::TopSitesiAcikSekmelereGonder()
+{
+    std::vector<SayfaKaydi> enCokZiyaretEdilenler = EnCokZiyaretEdilenler(8); // Geçmişten, en çok ziyaret edilen en fazla sekiz site hesaplanır
+    std::wstring mesaj = L"{\"type\":\"topsites\",\"entries\":" + SayfaKayitlariniJsonYap(enCokZiyaretEdilenler) + L"}"; // Liste, bir JSON dizisi olarak sarmalanır
+    for (const std::unique_ptr<SekmeBilgisi>& sekme : m_sekmeler) // Açık olan her sekme sırayla kontrol edilir
+    {
+        if (sekme->dahiliSayfaMi && sekme->webView != nullptr) // Sadece dahili sekmelere gönderilir, newtab.js bu mesajı tanır, diğer dahili sayfalar (Ayarlar gibi) görmezden gelir
+        {
+            SekmeyeMesajGonder(sekme->id, mesaj);
+        }
+    }
 }
 
 // Bu fonksiyon, basılan bir klavye kısayolunun tarayıcıya özel bir komuta karşılık gelip gelmediğini kontrol eder, karşılık geliyorsa ilgili işlemi yapar

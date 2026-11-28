@@ -571,17 +571,14 @@ function yerImiCubugunuCiz(liste) {
         const yerTutucu = document.createElement("div"); // Gerçek site ikonu bulunamazsa gösterilecek, vurgu renginden türetilen yedek kutu
         yerTutucu.className = "yerimi-favicon yerimi-favicon-yertutucu";
 
-        let siteHostu = ""; // Google favicon servisine gönderilecek, yer iminin adresinden ayıklanan alan adı
-        try { siteHostu = new URL(kayit.adres).hostname; } catch (hata) { siteHostu = ""; }
-
-        if (siteHostu) { // Alan adı ayıklanabildiyse, yeni sekme sayfasındaki hızlı erişim kutularıyla aynı yöntemle gerçek site ikonu denenir
+        if (kayit.favicon) { // Native taraf, bu adresin alan adı için daha önce yakalanmış bir ikon bulduysa gönderir (üçüncü taraf bir servise hiç gidilmez)
             const ikonOgesi = document.createElement("img");
             ikonOgesi.className = "yerimi-favicon";
-            ikonOgesi.src = "https://www.google.com/s2/favicons?domain=" + encodeURIComponent(siteHostu) + "&sz=32";
-            ikonOgesi.onerror = function () { ikonOgesi.replaceWith(yerTutucu); }; // İkon hiç bulunamazsa, yedek renkli kutu onun yerine konur
+            ikonOgesi.src = kayit.favicon;
+            ikonOgesi.onerror = function () { ikonOgesi.replaceWith(yerTutucu); }; // Veri bozuksa, yedek renkli kutu onun yerine konur
             oge.appendChild(ikonOgesi);
         } else {
-            oge.appendChild(yerTutucu);
+            oge.appendChild(yerTutucu); // Bu site hiç ziyaret edilmediyse (veya henüz ikon yakalanmadıysa) yedek renkli kutu gösterilir
         }
 
         const baslik = document.createElement("span");

@@ -18,10 +18,10 @@
 #include "GuvenlikDogrulama.h" // Bir şifreyi göstermeden önce Windows şifresini doğrulamak için eklenir
 #include "JsonYardimci.h" // Toolbar ve Ayarlar sekmesine gönderilen metinleri JSON içine güvenle yazmak ve JSON'dan alan okumak için eklenir
 #include "Base64Yardimci.h" // Sekme önizleme görüntüsünün ham PNG baytlarını, JSON içinde taşınabilecek bir metne çevirmek için eklenir
-#include "Utf8Yardimci.h" // DevTools hedef listesini sunan yerel sunucudan gelen UTF-8 yanıtı, geniş metne çevirmek için eklenir
-#include <WebView2EnvironmentOptions.h> // WebView2 ortamını, uzaktan hata ayıklama portu gibi ekstra başlangıç parametreleriyle oluşturmak için eklenir
-#include <winhttp.h> // Gömülü DevTools panelinin, hangi sekmeye bağlanacağını bulmak için yerel hata ayıklama sunucusuna HTTP isteği atmak için eklenir
-#include <thread> // DevTools hedef bulma isteğinin, arayüzü bloke etmeden ayrı bir iş parçacığında çalıştırılması için eklenir
+#include "Utf8Yardimci.h" // Ağdan gelen UTF-8 yanıtları geniş metne çevirmek için eklenir
+#include <WebView2EnvironmentOptions.h> // WebView2 ortamını, site dili gibi ekstra başlangıç parametreleriyle oluşturmak için eklenir
+#include <winhttp.h> // Şifre sızıntı kontrolü ve uzantı indirme isteklerini doğrudan native olarak atmak için eklenir
+#include <thread> // Ağ isteklerinin, arayüzü bloke etmeden ayrı iş parçacıklarında çalıştırılması için eklenir
 #include <tlhelp32.h> // Çalışan süreçlerin listesini almak (ToplamRamKullanimiMB için) için eklenir
 #include <psapi.h> // Bir sürecin bellek kullanım bilgisini almak için eklenir
 #include <set> // RAM hesaplanırken ziyaret edilen süreç kimliklerini tutmak için eklenir
@@ -307,7 +307,7 @@ LRESULT BrowserWindow::PencereMesajIsle(HWND pencere, UINT mesaj, WPARAM birinci
     {
         UykudaSekmeleriKontrolEt(); // Uzun süredir kullanılmayan sekmeler kontrol edilip gerekiyorsa uykuya alınır
         YedekSekmeyiGerekirseKapat(); // Uzun süredir kullanılmayan yedek sekme denetleyicisi de aynı periyodik kontrolde değerlendirilir
-        GizliPanelleriGerekirseKapat(); // Uzun süredir gizli duran nadir-kullanım panelleri (DevTools, İzin, SiteBilgisi, Sertifika, Doldurma) de aynı periyodik kontrolde değerlendirilir
+        GizliPanelleriGerekirseKapat(); // Uzun süredir gizli duran nadir-kullanım panelleri (İzin, SiteBilgisi, Sertifika, Doldurma) de aynı periyodik kontrolde değerlendirilir
         return 0; // Mesaj işlendi
     }
 
@@ -370,17 +370,6 @@ LRESULT BrowserWindow::PencereMesajIsle(HWND pencere, UINT mesaj, WPARAM birinci
         Shell_NotifyIcon(NIM_DELETE, &bildirimVerisi);
 
         PostQuitMessage(0); // Programın mesaj döngüsüne, tamamen sonlanması gerektiği bildirilir
-        return 0; // Mesaj işlendi
-    }
-
-    if (mesaj == DevToolsHedefBulunduMesaji) // DevTools paneli için, arka planda çalışan hedef bulma iş parçacığı sonucunu bildirdiyse
-    {
-        std::unique_ptr<std::wstring> devToolsOnYuzAdresi(reinterpret_cast<std::wstring*>(ikinciParametre)); // Mesajın taşıdığı işaretçinin sahipliği burada devralınır, fonksiyondan çıkılırken (hangi yoldan çıkılırsa çıkılsın) otomatik olarak "delete" edilir
-        if (m_devToolsAcikMi && m_devToolsWebView != nullptr && !devToolsOnYuzAdresi->empty()) // Panel hâlâ açık tutulmak isteniyorsa (kullanıcı beklerken F12'ye tekrar basıp vazgeçmediyse) ve bir hedef bulunabildiyse
-        {
-            // Bu adres, tamamen yerel hata ayıklama sunucusundan (127.0.0.1) sunulan gerçek DevTools arayüzüne işaret eder, hiçbir internet bağlantısı gerekmez
-            m_devToolsWebView->Navigate(devToolsOnYuzAdresi->c_str());
-        }
         return 0; // Mesaj işlendi
     }
 
@@ -457,9 +446,6 @@ LRESULT BrowserWindow::PencereMesajIsle(HWND pencere, UINT mesaj, WPARAM birinci
 void BrowserWindow::WebView2OrtamiBaslat()
 {
     auto ortamSecenekleri = Microsoft::WRL::Make<CoreWebView2EnvironmentOptions>(); // Ortam oluşturulurken ekstra tarayıcı başlangıç parametreleri vermek için kullanılan seçenekler nesnesi
-    // Chrome DevTools Protokolü'nün bu yerel bağlantı noktasında sunulması sağlanır, gömülü DevTools paneli (m_devToolsWebView) bu porttan gelen gerçek DevTools arayüzünü gösterir
-    // Bu port sadece 127.0.0.1 (bu bilgisayarın kendisi) üzerinden erişilebilir, dışarıdan ulaşılamaz
-    ortamSecenekleri->put_AdditionalBrowserArguments((L"--remote-debugging-port=" + std::to_wstring(DevToolsUzaktanHataAyiklamaPortu)).c_str());
     ortamSecenekleri->put_Language(Ayarlar::Oku().tarayiciDili.c_str()); // Site içeriği dili tercihini (Accept-Language) ve Chromium'un otomatik seçtiği yazım denetimi sözlüğünü belirler, sadece ortam ilk oluşturulduğunda okunur, bu yüzden değişikliğin etkili olması için program yeniden başlatılmalıdır
 
     ComPtr<ICoreWebView2EnvironmentOptions6> ortamSecenekleriSurum6; // Paketlenmemiş tarayıcı uzantılarına izin verme seçeneği, bu arayüz sürümünde bulunur
@@ -482,8 +468,8 @@ void BrowserWindow::WebView2OrtamiBaslat()
                 ToolbarWebViewOlustur(); // Ortam hazır olduğuna göre, toolbar arayüzünü gösterecek WebView2 oluşturulabilir
                 OneriWebViewOlustur(); // Adres çubuğu öneri paneli de aynı anda oluşturulmaya başlanır (sık kullanıldığı için lazy-create yapılmaz)
 
-                // Menü, DevTools, İzin, SiteBilgisi, Sertifika ve Doldurma panelleri burada ARTIK eagerly oluşturulmuyor
-                // Bu 6 panel çok nadir kullanıldığı için (bkz. MenuyuAc, DevToolsAcKapat, IzinBildirimPanelindekiIstegiGuncelle, SiteBilgisiPaneliniAc, SertifikaPanelindekiHatayiGuncelle, OtomatikDoldurmaIsteginiIsle),
+                // Menü, İzin, SiteBilgisi, Sertifika ve Doldurma panelleri burada ARTIK eagerly oluşturulmuyor
+                // Bu 5 panel çok nadir kullanıldığı için (bkz. MenuyuAc, IzinBildirimPanelindekiIstegiGuncelle, SiteBilgisiPaneliniAc, SertifikaPanelindekiHatayiGuncelle, OtomatikDoldurmaIsteginiIsle),
                 // her biri kendi "Göster" fonksiyonu ilk gerçekten çağrıldığında lazy olarak oluşturulur, ve GizliPanelleriGerekirseKapat tarafından 60 saniye boşta kalınca kapatılır
                 // Böylece tek sekme açıkken bile bu 6 panelin renderer süreçleri boşuna RAM tutmaz
 
@@ -657,34 +643,6 @@ void BrowserWindow::MenuWebViewOlustur()
                 {
                     m_menuGosterilmekIsteniyor = false;
                     MenuyuAc();
-                }
-                return S_OK;
-            }
-        ).Get()
-    );
-}
-
-// Bu fonksiyon, gömülü DevTools panelini gösterecek AYRI denetleyiciyi oluşturur
-// Menü panelinden farklı olarak bu denetleyici, hiçbir sahte yerel adrese (tarayici.local) gezindirilmez, çünkü gösterdiği içerik bizim kendi HTML dosyalarımız değil, WebView2'nin kendi uzaktan hata ayıklama sunucusunun servis ettiği gerçek Chrome DevTools arayüzüdür
-void BrowserWindow::DevToolsWebViewOlustur()
-{
-    m_webViewOrtami->CreateCoreWebView2Controller(
-        m_pencere,
-        Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
-            [this, gecerlilikBayragi = m_pencereGecerliMi](HRESULT sonuc, ICoreWebView2Controller* denetleyici) -> HRESULT
-            {
-                if (!*gecerlilikBayragi) // Pencere, bu denetleyici hazır olmadan önce kapatılmaya başladıysa, "this" işaretçisine hiç dokunulmadan güvenle vazgeçilir
-                {
-                    return S_OK;
-                }
-                m_devToolsDenetleyici = denetleyici; // Oluşan denetleyici, bu sınıfın DevTools denetleyici değişkenine kaydedilir
-                m_devToolsDenetleyici->get_CoreWebView2(&m_devToolsWebView); // Denetleyicinin içindeki asıl WebView2 nesnesi alınır
-                m_devToolsDenetleyici->put_IsVisible(FALSE); // Panel, F12'ye basılana kadar görünmez tutulur
-
-                if (m_devToolsGosterilmekIsteniyor) // Denetleyici oluşturulurken kullanıcı zaten F12'ye basmışsa (lazy-create sırasında), panel şimdi gerçekten açılır
-                {
-                    m_devToolsGosterilmekIsteniyor = false;
-                    DevToolsAcKapat();
                 }
                 return S_OK;
             }
@@ -1502,7 +1460,7 @@ void BrowserWindow::YedekSekmeyiGerekirseKapat()
     // Burada m_yedekler.empty() kontrolü kasıtlı olarak yapılmaz, çünkü YedekHavuzuHicUyumayanSayisi sıfırdan büyük olduğu sürece havuz asla tamamen boşalmaz
 }
 
-// Bu fonksiyon, nadir kullanılan 5 panelden (DevTools, İzin, SiteBilgisi, Sertifika, Doldurma) şu an gizli olanlarını kontrol eder
+// Bu fonksiyon, nadir kullanılan 4 panelden (İzin, SiteBilgisi, Sertifika, Doldurma) şu an gizli olanlarını kontrol eder
 // Bir panel yeterince uzun süredir (60 saniye) gizliyse, denetleyicisi Close() edilip tuttuğu renderer süreci serbest bırakılır; bir dahaki ihtiyaçta ilgili Göster fonksiyonu tarafından lazy olarak yeniden oluşturulur
 // Bu fonksiyon da, YedekSekmeyiGerekirseKapat gibi, mevcut uyku zamanlayıcısı tarafından periyodik olarak çağrılır, ayrı bir zamanlayıcıya gerek kalmaz
 void BrowserWindow::GizliPanelleriGerekirseKapat()
@@ -1515,13 +1473,6 @@ void BrowserWindow::GizliPanelleriGerekirseKapat()
         m_menuDenetleyici->Close();
         m_menuDenetleyici = nullptr;
         m_menuWebView = nullptr;
-    }
-
-    if (m_devToolsDenetleyici != nullptr && !m_devToolsAcikMi && (suankiZaman - m_devToolsSonGizlenmeZamani) > panelBosaZamanEsigiMs)
-    {
-        m_devToolsDenetleyici->Close(); // Denetleyici kapatılır, bu da tuttuğu süreç ve belleği serbest bırakır
-        m_devToolsDenetleyici = nullptr;
-        m_devToolsWebView = nullptr;
     }
 
     if (m_izinDenetleyici != nullptr && m_bekleyenIzinIstekleri.empty() && (suankiZaman - m_izinSonGizlenmeZamani) > panelBosaZamanEsigiMs)
@@ -2400,20 +2351,11 @@ void BrowserWindow::BoyutlariGuncelle()
         m_toolbarDenetleyici->put_Bounds(toolbarAlani); // Toolbar WebView2'sinin kaplayacağı alan bu dikdörtgen olarak ayarlanır
     }
 
-    // DevTools paneli açıksa, içerik alanının sağ kenarı bu panelin genişliği kadar içeri çekilir, panel menünün aksine içeriğin üzerine binmez, gerçekten yanına yerleşir
-    int devToolsGenisligi = (m_devToolsAcikMi && m_devToolsDenetleyici != nullptr) ? min(static_cast<int>(DevToolsPaneliGenisligi), istemciAlani.right / 2) : 0; // Çok dar pencerelerde panel, içeriği tamamen yutmasın diye en fazla pencere genişliğinin yarısı kadar yer kaplar
-
     SekmeBilgisi* aktifSekme = AktifSekmeyiAl(); // Şu anda aktif olan sekmenin bilgileri alınır
     if (aktifSekme != nullptr && aktifSekme->denetleyici != nullptr) // Eğer bir aktif sekme varsa ve denetleyicisi hazırsa
     {
-        RECT icerikAlani = { 0, ToplamToolbarYuksekligi(), istemciAlani.right - devToolsGenisligi, istemciAlani.bottom }; // İçerik, her zaman sabit toolbar yüksekliğinin altından başlar, hamburger menüsünün açık/kapalı olması bunu hiç etkilemez, ama DevTools paneli açıksa sağ kenar ona göre daralır
+        RECT icerikAlani = { 0, ToplamToolbarYuksekligi(), istemciAlani.right, istemciAlani.bottom }; // İçerik, her zaman sabit toolbar yüksekliğinin altından başlar, hamburger menüsünün açık/kapalı olması bunu hiç etkilemez, ama DevTools paneli açıksa sağ kenar ona göre daralır
         aktifSekme->denetleyici->put_Bounds(icerikAlani); // Aktif sekmenin kaplayacağı alan bu dikdörtgen olarak ayarlanır
-    }
-
-    if (m_devToolsAcikMi && m_devToolsDenetleyici != nullptr) // DevTools paneli açıksa, pencerenin sağına, içerik alanının tam yanına yerleştirilir
-    {
-        RECT devToolsAlani = { istemciAlani.right - devToolsGenisligi, ToplamToolbarYuksekligi(), istemciAlani.right, istemciAlani.bottom };
-        m_devToolsDenetleyici->put_Bounds(devToolsAlani);
     }
 
     // Menü paneli açıksa, pencere yeniden boyutlandığında onun da konumu güncel pencereye göre tekrar hesaplanır
@@ -3525,7 +3467,7 @@ static BOOL CALLBACK MenuPenceresiAra(HWND aday, LPARAM lp)
     RECT adayAlani;
     GetWindowRect(aday, &adayAlani); // Bu pencerenin EKRANDAKİ gerçek konumu ve boyutu alınır
 
-    // Konum ve boyut, birkaç pikseli aşmayan bir toleransla karşılaştırılır; aynı anda birden fazla WebView2 denetleyicisi (toolbar, aktif sekme, devtools, menü) aynı ana pencerenin altında olduğu için sadece BOYUT değil KONUM da eşleşmelidir
+    // Konum ve boyut, birkaç pikseli aşmayan bir toleransla karşılaştırılır; aynı anda birden fazla WebView2 denetleyicisi (toolbar, aktif sekme, menü) aynı ana pencerenin altında olduğu için sadece BOYUT değil KONUM da eşleşmelidir
     if (abs(adayAlani.left - baglam->hedefAlaniEkranKoordinati.left) <= 2 &&
         abs(adayAlani.top - baglam->hedefAlaniEkranKoordinati.top) <= 2 &&
         abs((adayAlani.right - adayAlani.left) - (baglam->hedefAlaniEkranKoordinati.right - baglam->hedefAlaniEkranKoordinati.left)) <= 2 &&
@@ -3617,126 +3559,15 @@ void BrowserWindow::MenuyuKapat()
     }
 }
 
-// Bu fonksiyon, verilen yerel (127.0.0.1) bağlantı noktasına, verilen yola basit bir HTTP GET isteği atar ve yanıt gövdesini ham baytlar olarak döndürür
-// Bu çağrı SENKRONDUR (sonucu beklerken arayüz donar), bu normalde kaçınılması gereken bir şeydir, ama burada istek sadece bu bilgisayarın kendi içinde (127.0.0.1) olduğu ve çok kısa bir zaman aşımıyla sınırlandığı için pratikte fark edilmeyecek kadar hızlı tamamlanır
-static std::string YerelHttpGet(int port, const std::wstring& yol, int zamanAsimiMs)
+// Bu fonksiyon, F12 tuşuna basıldığında çağrılır, aktif sekmenin geliştirici araçlarını WebView2'nin kendi ayrı penceresinde açar
+// Uzaktan hata ayıklama bağlantı noktası bilerek KULLANILMAZ: açık olsaydı bilgisayardaki her program sekmeleri okuyup yönetebilirdi
+void BrowserWindow::DevToolsAc()
 {
-    std::string sonuc; // Yanıt gövdesinin biriktirileceği metin
-
-    HINTERNET oturum = WinHttpOpen(L"Tarayici DevTools", WINHTTP_ACCESS_TYPE_NO_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0); // Bu tek istek için geçici bir WinHTTP oturumu açılır
-    if (oturum == nullptr) { return sonuc; }
-    WinHttpSetTimeouts(oturum, zamanAsimiMs, zamanAsimiMs, zamanAsimiMs, zamanAsimiMs); // Çözümleme, bağlanma, gönderme ve alma aşamalarının hepsine aynı kısa zaman aşımı uygulanır
-
-    HINTERNET baglanti = WinHttpConnect(oturum, L"127.0.0.1", static_cast<INTERNET_PORT>(port), 0); // Sadece bu bilgisayarın kendisine bağlanılır
-    if (baglanti != nullptr)
+    SekmeBilgisi* aktifSekme = AktifSekmeyiAl(); // Geliştirici araçları, her zaman o an ekranda görünen aktif sekme için açılır
+    if (aktifSekme != nullptr && aktifSekme->webView != nullptr)
     {
-        HINTERNET istek = WinHttpOpenRequest(baglanti, L"GET", yol.c_str(), nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, 0);
-        if (istek != nullptr)
-        {
-            if (WinHttpSendRequest(istek, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) && WinHttpReceiveResponse(istek, nullptr)) // İstek gönderilir ve başlıklar beklenir
-            {
-                DWORD mevcutBoyut = 0; // Bir sonraki okunabilir veri parçasının boyutu
-                do
-                {
-                    mevcutBoyut = 0;
-                    if (!WinHttpQueryDataAvailable(istek, &mevcutBoyut) || mevcutBoyut == 0) { break; } // Daha fazla veri yoksa döngüden çıkılır
-                    std::vector<char> arabellek(mevcutBoyut); // Bu parça için bir arabellek ayrılır
-                    DWORD okunanBayt = 0;
-                    if (WinHttpReadData(istek, arabellek.data(), mevcutBoyut, &okunanBayt)) // Parça okunur
-                    {
-                        sonuc.append(arabellek.data(), okunanBayt); // Okunan parça, toplam yanıta eklenir
-                    }
-                } while (mevcutBoyut > 0);
-            }
-            WinHttpCloseHandle(istek);
-        }
-        WinHttpCloseHandle(baglanti);
+        aktifSekme->webView->OpenDevToolsWindow();
     }
-    WinHttpCloseHandle(oturum);
-
-    return sonuc; // Toplanan yanıt gövdesi (başarısızlık durumunda boş) döndürülür
-}
-
-// Bu fonksiyon, F12 tuşuna basıldığında çağrılır, DevTools paneli kapalıysa açar, açıksa kapatır
-void BrowserWindow::DevToolsAcKapat()
-{
-    if (m_devToolsDenetleyici == nullptr) // Denetleyici henüz hazır değilse (program hiç F12'ye basılmadıysa veya uzun süre boşta kalıp lazy-close ile kapatıldıysa), lazy olarak şimdi oluşturulur
-    {
-        m_devToolsGosterilmekIsteniyor = true; // Oluşturma tamamlanınca bu fonksiyon tekrar çağrılıp panel gerçekten açılacak
-        DevToolsWebViewOlustur();
-        return;
-    }
-
-    if (m_devToolsAcikMi) // Panel açıksa, bu basış onu kapatma isteğidir
-    {
-        m_devToolsAcikMi = false;
-        m_devToolsSonGizlenmeZamani = GetTickCount64(); // Uzun süre tekrar açılmazsa GizliPanelleriGerekirseKapat bu zaman damgasına bakıp denetleyiciyi kapatır
-        m_devToolsDenetleyici->put_IsVisible(FALSE); // Panel gizlenir
-        m_devToolsWebView->Navigate(L"about:blank"); // İçerik boşaltılır, böylece panel bir dahaki açılışa kadar eski bir sekmenin hata ayıklama bağlantısını açık tutmaz
-        BoyutlariGuncelle(); // Aktif sekmenin içerik alanı, panelin bıraktığı boşluğu geri kaplayacak şekilde genişletilir
-        return;
-    }
-
-    SekmeBilgisi* aktifSekme = AktifSekmeyiAl(); // DevTools, her zaman o an ekranda görünen aktif sekmeye bağlanır
-    if (aktifSekme == nullptr || aktifSekme->webView == nullptr) // Bağlanacak bir sekme yoksa (örneğin program daha yeni açılmışsa) paneli açmanın bir anlamı yoktur
-    {
-        return;
-    }
-
-    LPWSTR guncelAdresPtr = nullptr; // Aktif sekmenin güncel adresini tutacak değişken
-    aktifSekme->webView->get_Source(&guncelAdresPtr);
-    std::wstring aktifAdres = guncelAdresPtr ? guncelAdresPtr : L""; // Adres, güvenli bir metin değişkenine aktarılır
-    if (guncelAdresPtr != nullptr) { CoTaskMemFree(guncelAdresPtr); }
-
-    m_devToolsAcikMi = true; // Kullanıcının isteği hemen işaretlenir, böylece F12'ye art arda basılırsa ikinci basış "kapatma" dalına doğru şekilde girer
-    BoyutlariGuncelle(); // Panel hemen görünür boşluğa yerleştirilir, aktif sekmenin içerik alanı daraltılır
-    m_devToolsDenetleyici->put_IsVisible(TRUE); // Panel, hedef bulma işlemi arka planda sürerken bile hemen görünür yapılır, böylece kullanıcı F12'nin tepki verdiğini anında görür (içi bir süre boş kalabilir)
-
-    // Uzaktan hata ayıklama sunucusuna HTTP isteği atmak, teorik olarak kısa sürse de UI iş parçacığını BLOKE edebilir (ağ yığını, güvenlik yazılımı veya sistem yükü yüzünden)
-    // Bu yüzden istek ve JSON tarama işlemi tamamen AYRI bir iş parçacığında yapılır, WebView2/COM nesnelerine o iş parçacığından HİÇ dokunulmaz, sadece sonuç bulununca ana pencereye özel bir mesajla (DevToolsHedefBulunduMesaji) haber verilir
-    HWND pencere = m_pencere;
-    int port = DevToolsUzaktanHataAyiklamaPortu;
-    std::shared_ptr<std::atomic<bool>> gecerlilikBayragi = m_pencereGecerliMi;
-    std::thread([pencere, port, aktifAdres, gecerlilikBayragi]()
-    {
-        std::string hamYanit = YerelHttpGet(port, L"/json/list", 2000); // Artık UI'yi bloklamadığı için, geçici bir yavaşlamayı tolere edebilecek daha cömert bir zaman aşımı kullanılabilir
-        std::wstring yanit = Utf8iGenisMetneCevir(hamYanit); // Yanıt, UTF-8 olduğu varsayılarak geniş metne çevrilir
-
-        std::wstring hedefKimligi; // Eşleşen hedefin kimlik numarası (id alanı) bulununca buraya yazılır
-        size_t konum = 0;
-        while (true) // Yanıttaki her JSON nesnesi (her biri bir sekmeyi/hedefi temsil eder) sırayla taranır
-        {
-            size_t baslangic = yanit.find(L'{', konum);
-            if (baslangic == std::wstring::npos) { break; } // Daha fazla hedef yoksa döngüden çıkılır
-            size_t bitis = yanit.find(L'}', baslangic);
-            if (bitis == std::wstring::npos) { break; }
-
-            std::wstring nesne = yanit.substr(baslangic, bitis - baslangic + 1); // Bu tek hedefin tam JSON metni ayıklanır
-            // Sadece normal bir sayfa hedefi (arka plan sayfası, servis çalışanı gibi diğer hedef türleri değil) ve adresi aktif sekmenin adresiyle TAM eşleşen hedef kabul edilir
-            if (JsonAlaniBul(nesne, L"type") == L"page" && JsonAlaniBul(nesne, L"url") == aktifAdres)
-            {
-                hedefKimligi = JsonAlaniBul(nesne, L"id");
-                break;
-            }
-            konum = bitis + 1;
-        }
-
-        // Yanıttaki "devtoolsFrontendUrl" alanı KULLANILMAZ: bu alan Microsoft'un kısa bağlantı servisine (aka.ms) işaret ediyor ve denendiğinde bozuk çıkıp Bing arama sayfasına yönlendiriyor
-        // Bunun yerine, hata ayıklama sunucusunun KENDİSİNİN de aynı DevTools arayüzünü doğrudan (hiçbir dış bağlantıya ihtiyaç duymadan) sunduğu doğrulandı, bu yüzden adres, hedefin kimlik numarasından kendi elimizle inşa edilir
-        std::wstring devToolsOnYuzAdresi; // Panelin gezinileceği, tamamen yerel DevTools arayüz adresi
-        if (!hedefKimligi.empty())
-        {
-            devToolsOnYuzAdresi = L"http://127.0.0.1:" + std::to_wstring(port) + L"/devtools/inspector.html?ws=127.0.0.1:" + std::to_wstring(port) + L"/devtools/page/" + hedefKimligi;
-        }
-
-        if (!*gecerlilikBayragi) // Bu arka plan işlemi sürerken pencere kapatılmaya başladıysa, ana pencereye mesaj göndermeye bile gerek yoktur
-        {
-            return;
-        }
-
-        std::wstring* sonucIsaretcisi = new std::wstring(devToolsOnYuzAdresi); // Mesajın LPARAM'ında taşınacak, sahipliği mesajı işleyen tarafa geçen bir işaretçi (hedef bulunamadıysa boş bir metin işaret eder)
-        PostMessageW(pencere, DevToolsHedefBulunduMesaji, 0, reinterpret_cast<LPARAM>(sonucIsaretcisi)); // Sonuç, ana pencerenin mesaj kuyruğuna (ve dolayısıyla ana iş parçacığına) güvenle teslim edilir
-    }).detach(); // İş parçacığı, programın geri kalanını beklemeden arka planda bağımsız çalışır, tamamlandığında kaynakları kendiliğinden serbest bırakır
 }
 
 // Bu fonksiyon, gösterilecek bekleyen bir izin isteği varsa panelini o isteğin bilgileriyle gösterir, hiç bekleyen istek yoksa paneli gizler
@@ -5416,7 +5247,7 @@ bool BrowserWindow::KisayolTusuIsle(UINT32 tusKodu)
 {
     if (tusKodu == VK_F12) // F12, diğer tüm kısayolların aksine Ctrl gerektirmez, bu yüzden Ctrl kontrolünden önce ayrıca ele alınır
     {
-        DevToolsAcKapat(); // Gömülü DevTools paneli açılır/kapatılır
+        DevToolsAc(); // Aktif sekmenin geliştirici araçları penceresi açılır
         return true; // WebView2'nin kendi varsayılan F12 davranışı (ayrı bir pencere açması) böylece engellenir
     }
 
@@ -5800,7 +5631,7 @@ void BrowserWindow::EklentiKlasoruSecVeYukle(int sekmeId)
 }
 
 // Bu fonksiyon, verilen tam baytlık bir yanıtı, verilen yerel (127.0.0.1 OLMAYAN, herhangi bir) HTTPS sunucusundan ham bayt dizisi olarak indirir
-// YerelHttpGet'ten farkı: metin değil, CRX gibi ikili (binary) bir dosya indirdiği için sonucu bir bayt vektörü olarak döndürür, ve WINHTTP_FLAG_SECURE ile HTTPS kullanır
+// Metin değil, CRX gibi ikili (binary) bir dosya indirdiği için sonucu bir bayt vektörü olarak döndürür, ve WINHTTP_FLAG_SECURE ile HTTPS kullanır
 // azamiBayt: yanıt bu boyutu aşarsa indirme iptal edilir ve boş vektör döner (bellek şişmesini önler)
 // yonlendirmeTakipEt: false ise 3xx yönlendirmeleri takip edilmez, böylece genel bir adresten yerel ağa yönlendirme (SSRF) mümkün olmaz; sadece 200 yanıtı kabul edilir
 static std::vector<char> UzakHttpsGetIkili(const std::wstring& host, const std::wstring& yol, int zamanAsimiMs, size_t azamiBayt, bool yonlendirmeTakipEt)

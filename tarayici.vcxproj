@@ -75,7 +75,7 @@
       <AdditionalLibraryDirectories>$(ProjectDir)thirdparty\WebView2\lib\x64;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
       <!-- WebView2 kütüphanesinin derlenmiş dosyası, programa eklenmesi gereken ekstra bir bağımlılık olarak bildirilir -->
       <!-- crypt32.lib, şifre yöneticisinin DPAPI şifreleme fonksiyonlarını (CryptProtectData, CryptUnprotectData) kullanabilmesi için eklenir -->
-      <!-- winhttp.lib, gömülü DevTools panelinin doğru sekmeyi bulmak için WebView2'nin yerel hata ayıklama (remote debugging) adresine HTTP isteği atabilmesi için eklenir -->
+      <!-- winhttp.lib, şifre sızıntı kontrolü ve uzantı indirme isteklerinin doğrudan native olarak atılabilmesi için eklenir -->
       <!-- oleaut32.lib, sertifika hatası panelinin sertifika geçerlilik tarihlerini (OLE otomasyon tarihi biçiminde) okunabilir bir tarihe çevirmek için eklenir -->
       <!-- windowscodecs.lib, arka plan galerisindeki fotoğrafların küçük (128x128) önizlemelerini WIC (Windows Imaging Component) ile anlık olarak oluşturup diske yazabilmek için eklenir -->
       <AdditionalDependencies>WebView2LoaderStatic.lib;bcrypt.lib;crypt32.lib;winhttp.lib;oleaut32.lib;windowscodecs.lib;%(AdditionalDependencies)</AdditionalDependencies>
@@ -112,7 +112,7 @@
       <AdditionalLibraryDirectories>$(ProjectDir)thirdparty\WebView2\lib\x64;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
       <!-- WebView2 kütüphanesinin derlenmiş dosyası, programa eklenmesi gereken ekstra bir bağımlılık olarak bildirilir -->
       <!-- crypt32.lib, şifre yöneticisinin DPAPI şifreleme fonksiyonlarını (CryptProtectData, CryptUnprotectData) kullanabilmesi için eklenir -->
-      <!-- winhttp.lib, gömülü DevTools panelinin doğru sekmeyi bulmak için WebView2'nin yerel hata ayıklama (remote debugging) adresine HTTP isteği atabilmesi için eklenir -->
+      <!-- winhttp.lib, şifre sızıntı kontrolü ve uzantı indirme isteklerinin doğrudan native olarak atılabilmesi için eklenir -->
       <!-- oleaut32.lib, sertifika hatası panelinin sertifika geçerlilik tarihlerini (OLE otomasyon tarihi biçiminde) okunabilir bir tarihe çevirmek için eklenir -->
       <!-- windowscodecs.lib, arka plan galerisindeki fotoğrafların küçük (128x128) önizlemelerini WIC (Windows Imaging Component) ile anlık olarak oluşturup diske yazabilmek için eklenir -->
       <AdditionalDependencies>WebView2LoaderStatic.lib;bcrypt.lib;crypt32.lib;winhttp.lib;oleaut32.lib;windowscodecs.lib;%(AdditionalDependencies)</AdditionalDependencies>

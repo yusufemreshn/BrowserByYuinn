@@ -275,8 +275,6 @@ private:
     // Bu fonksiyon, verilen kimlik numaralı yeni bir özel (gizli) sekme açar, bu sekmede gezinme geçmişe kaydedilmez
     void GizliSekmeAc();
 
-    // Bu fonksiyon, gömülü DevTools panelini gösterecek AYRI denetleyiciyi oluşturur, program açılışında bir kere çağrılır, panel bu aşamada henüz görünmezdir
-    void DevToolsWebViewOlustur();
 
     // Bu fonksiyon, site izin bildirim panelini gösterecek AYRI denetleyiciyi oluşturur, program açılışında bir kere çağrılır, panel bu aşamada henüz görünmezdir
     void IzinWebViewOlustur();
@@ -385,8 +383,8 @@ private:
     // Bu fonksiyon, kullanıcının sekme şeridinde sürükleyip bıraktığı yeni sıralamayı uygular, verilen liste m_sekmeler listesindeki TÜM kimliklerin bir permütasyonu olmalıdır, değilse hiçbir şey yapılmaz
     void SekmeleriYenidenSirala(const std::vector<int>& yeniSiraDizisi);
 
-    // Bu fonksiyon, F12 tuşuna basıldığında çağrılır, DevTools paneli kapalıysa açar (ve aktif sekmenin DevTools hedefine bağlanır), açıksa kapatır
-    void DevToolsAcKapat();
+    // Bu fonksiyon, F12 tuşuna basıldığında çağrılır, aktif sekmenin geliştirici araçlarını ayrı bir pencerede açar
+    void DevToolsAc();
 
     // Bu fonksiyon, gösterilecek bekleyen bir izin isteği varsa (bir önceki istek cevaplandıktan sonra sıradaki istek dahil) izin panelini o isteğin bilgileriyle gösterir, hiç bekleyen istek yoksa paneli gizler
     void IzinBildirimPanelindekiIstegiGuncelle();
@@ -407,13 +405,9 @@ private:
     Microsoft::WRL::ComPtr<ICoreWebView2Controller> m_menuDenetleyici; // Hamburger menü panelini gösteren ayrı denetleyici
     Microsoft::WRL::ComPtr<ICoreWebView2> m_menuWebView; // Menü panelinin kendi WebView2 nesnesi
 
-    // Geliştirici araçları (DevTools) paneli de, menü paneliyle aynı sebepten (içeriği kaydırmamak, örtmemek) kendi AYRI denetleyicisinde gösterilir
     // Ama menüden farklı olarak bu panel GEÇİCİ bir açılır pencere değil, KALICI bir yan panel olduğu için, açıkken aktif sekmenin alanını gerçekten daraltır (BoyutlariGuncelle içinde), üzerine binmez
-    // İçeriği, WebView2'nin kendi uzaktan hata ayıklama (remote debugging) protokolüyle servis edilen gerçek Chrome DevTools arayüzüdür, bu sayede ayrı bir pencere yerine gerçekten bu pencerenin bir parçası olarak çalışır
-    Microsoft::WRL::ComPtr<ICoreWebView2Controller> m_devToolsDenetleyici; // DevTools panelini gösteren ayrı denetleyici
-    Microsoft::WRL::ComPtr<ICoreWebView2> m_devToolsWebView; // DevTools panelinin kendi WebView2 nesnesi, Chrome DevTools arayüzünü (bir web sayfası olarak) gösterir
 
-    // Site izin bildirimi de, menü ve DevTools panelleriyle aynı sebepten (içeriği kaydırmamak, örtmemek) kendi AYRI, küçük denetleyicisinde gösterilir
+    // Site izin bildirimi de, menü paneliyle aynı sebepten (içeriği kaydırmamak, örtmemek) kendi AYRI, küçük denetleyicisinde gösterilir
     Microsoft::WRL::ComPtr<ICoreWebView2Controller> m_izinDenetleyici; // İzin bildirim panelini gösteren ayrı denetleyici
     Microsoft::WRL::ComPtr<ICoreWebView2> m_izinWebView; // İzin bildirim panelinin kendi WebView2 nesnesi
     std::map<int, BekleyenIzinIstegi> m_bekleyenIzinIstekleri; // Henüz kullanıcıya sorulmamış veya sorulmuş ama cevap bekleyen tüm izin istekleri, kimlik numarasına göre tutulur
@@ -500,7 +494,7 @@ private:
     // Bu fonksiyon, arka planda uzun süredir kullanılmadan bekleyen yedekleri kapatır ve bellekte tuttukları süreçleri serbest bırakır, böylece kullanıcı uzun süre yeni sekme açmazsa bu RAM boşa harcanmamış olur
     void YedekSekmeyiGerekirseKapat();
 
-    // Bu fonksiyon, nadir kullanılan 5 panelden (DevTools, İzin, SiteBilgisi, Sertifika, Doldurma) şu an gizli olanlarını kontrol eder, bir süredir (60 saniye) gizliyse denetleyicisini Close() edip tuttuğu renderer sürecini serbest bırakır
+    // Bu fonksiyon, nadir kullanılan 4 panelden (İzin, SiteBilgisi, Sertifika, Doldurma) şu an gizli olanlarını kontrol eder, bir süredir (60 saniye) gizliyse denetleyicisini Close() edip tuttuğu renderer sürecini serbest bırakır
     // Panel bir dahaki ihtiyaçta (ilgili Göster fonksiyonu tekrar çağrıldığında) lazy-create ile baştan oluşturulur, bu yüzden kalıcı bir veri kaybı olmaz, sadece kısa bir ilk-açılış gecikmesi yaşanır
     void GizliPanelleriGerekirseKapat();
 
@@ -534,14 +528,6 @@ private:
     std::vector<KapatilanSekmeBilgisi> m_kapatilanSekmeler; // En son kapatılan sekmelerin adreslerini tutan basit bir yığın, "Son Kapatılan Sekmeyi Aç" özelliği için kullanılır, vektörün SONU yığının tepesidir
     static const size_t KapatilanSekmeYigitiHedefBoyutu = 15; // Yığında aynı anda en fazla bu kadar kapatılmış sekme tutulur, daha eskiler atılır
 
-    static const int DevToolsPaneliGenisligi = 460; // Gömülü DevTools panelinin sabit genişliği, gerçek Chrome DevTools penceresinin alışılmış genişliğine yakın tutulur
-    static const int DevToolsUzaktanHataAyiklamaPortu = 9333; // WebView2'nin, bu panelin bağlanacağı Chrome DevTools Protokolü'nü bu yerel bağlantı noktasında sunması için ortam seçeneklerinde ayarlanan port
-    bool m_devToolsAcikMi = false; // DevTools panelinin şu anda açık olup olmadığı, hem panel görünürlüğünü hem de içerik alanının daralıp daralmayacağını belirler
-    bool m_devToolsGosterilmekIsteniyor = false; // Denetleyici henüz hazır değilken (lazy-create sırasında) F12'ye basıldıysa, denetleyici hazır olduğu an panelin açılması gerektiğini hatırlatır
-    ULONGLONG m_devToolsSonGizlenmeZamani = 0; // Panelin en son gizlendiği an, bu panel nadir kullanıldığı için uzun süre boşta kalırsa GizliPanelleriGerekirseKapat tarafından denetleyicisi kapatılır
-    // DevTools hedefini bulma isteği, arayüzün donmaması için ayrı bir iş parçacığında (thread) yapılır, sonuç hazır olunca bu özel pencere mesajıyla ana iş parçacığına geri bildirilir
-    // Mesajın LPARAM'ı, bulunan DevTools arayüz adresini (veya hiçbir hedef bulunamadıysa boş bir metni) tutan, "new" ile oluşturulmuş bir std::wstring işaretçisidir, bu işaretçinin sahipliği mesajı İŞLEYEN tarafa geçer, o taraf işini bitirince "delete" etmek ZORUNDADIR
-    static const UINT DevToolsHedefBulunduMesaji = WM_APP + 1;
 
     // Bu yapı, arka planda tamamlanan bir şifre sızıntı/zayıflık kontrolünün sonucunu taşır
     struct SizintiSonucu

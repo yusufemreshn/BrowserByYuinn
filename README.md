@@ -59,7 +59,7 @@ Electron gibi çatılar yerine doğrudan Win32 + WebView2 (Chromium tabanlı) te
 
 ### Diğer
 - Çoklu profil desteği (her profil kendi veri klasöründe tamamen izole)
-- Gömülü DevTools (F12)
+- Geliştirici araçları (F12, ayrı pencerede)
 - Varsayılan tarayıcı yapma istemi
 - Günlük bazlı hata/olay kaydı (NET-1001 gibi sabit kodlarla), Ayarlar > Hata Günlüğü panelinden görüntülenebilir
 - Program sürümü .exe'ye gömülüdür; gizlilik rıza onayı ve güncelleme kontrolleri buna göre çalışır

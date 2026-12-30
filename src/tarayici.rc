@@ -4,9 +4,9 @@
 IDI_APPICON ICON "app.ico"
 
 // Bu blok, programın sürüm numarasını doğrudan .exe'nin kendi ikili dosyasına gömer, böylece sürüm bilgisi settings.json gibi kullanıcının elle değiştirebileceği bir yerden değil, çalışan .exe'den okunur
-VS_VERSION_INFO VERSIONINFO
- FILEVERSION 0,4,1,0
- PRODUCTVERSION 0,4,1,0
+1 VERSIONINFO // Kimlik 1 olmalıdır: VS_VERSION_INFO adı winver.h dahil edilmeden metin olarak derleniyor ve Windows sürüm bilgisini bulamıyordu
+ FILEVERSION 0,4,2,0
+ PRODUCTVERSION 0,4,2,0
  FILEFLAGSMASK 0x3fL
  FILEFLAGS 0x0L
  FILEOS 0x40004L
@@ -17,8 +17,8 @@ BEGIN
     BEGIN
         BLOCK "041f04b0" // Bu alt blok, Türkçe dil (0x041f) ve Unicode karakter kodlaması (04b0) için sürüm metinlerini tutar
         BEGIN
-            VALUE "ProductVersion", "0.4.1\0"
-            VALUE "FileVersion", "0.4.1\0"
+            VALUE "ProductVersion", "0.4.2\0"
+            VALUE "FileVersion", "0.4.2\0"
             VALUE "ProductName", "Tarayıcı\0"
         END
     END

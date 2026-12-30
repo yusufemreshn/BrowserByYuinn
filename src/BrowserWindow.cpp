@@ -12,6 +12,7 @@
 #include "AutofillVault.h" // Kişisel bilgi profilini ve kayıtlı kartları eklemek, silmek, listelemek ve çözmek için eklenir
 #include "UserScriptVault.h" // Kullanıcının kendi eklediği küçük JavaScript betiklerini (userscript) eklemek, silmek, listelemek için eklenir
 #include "PermissionVault.h" // Kullanıcının sitelere verdiği izin kararlarını (konum, kamera, mikrofon gibi) kaydetmek ve okumak için eklenir
+#include "CrxDogrulama.h" // Mağazadan indirilen CRX3 uzantı paketlerinin imzasını ve kimliğini doğrulamak için eklenir
 #include "Engelleyici.h" // Reklam ve izleyici (tracker) engelleme için küratörlü domain listelerini kontrol eden fonksiyonlar için eklenir
 #include "VeriYolu.h" // Mağazadan indirilen uzantıların paketlerinin açılacağı klasörün yolunu bulmak için eklenir
 #include "GuvenlikDogrulama.h" // Bir şifreyi göstermeden önce Windows şifresini doğrulamak için eklenir
@@ -95,7 +96,7 @@ static std::wstring HostCikar(const std::wstring& adres);
 static std::vector<uint8_t> ResimBaytDiziyiBoyutlandir(const std::vector<uint8_t>& kaynakBaytlar, UINT hedefKenar);
 
 // İleri bildirim: bu fonksiyonun gövdesi dosyada daha ilerde (eklenti indirme kodunun yanında) tanımlıdır, ama favicon HQ indirme kodu bunu daha yukarıda kullandığı için önce bildirilmesi gerekir
-static std::vector<char> UzakHttpsGetIkili(const std::wstring& host, const std::wstring& yol, int zamanAsimiMs);
+static std::vector<char> UzakHttpsGetIkili(const std::wstring& host, const std::wstring& yol, int zamanAsimiMs, size_t azamiBayt, bool yonlendirmeTakipEt);
 
 // İleri bildirim: bu fonksiyonun gövdesi dosyada daha ilerde (ResimBaytDiziyiBoyutlandir'ın yanında) tanımlıdır, ama favicon yakalama kodu bunu daha yukarıda kullandığı için önce bildirilmesi gerekir
 static std::vector<uint8_t> FaviconXbrzIleBuyut(const std::vector<uint8_t>& kaynakBaytlar, UINT hedefKenar);
@@ -329,6 +330,7 @@ LRESULT BrowserWindow::PencereMesajIsle(HWND pencere, UINT mesaj, WPARAM birinci
             if (ayarlar.cikistaTemizleKategoriler.find(L"gecmis") != std::wstring::npos) // "Gezinme geçmişi" kategorisi seçiliyse, kendi history.json dosyamız (hariç tutulanlar korunarak) temizlenir
             {
                 Depolama::GecmisiTemizleHaricTutarak(L"", haricTutulanlar);
+                Depolama::OturumuTemizle(); // Oturum dosyası da boşaltılır, yoksa temizlenen siteler "önceki oturumu geri yükle" ile geri gelirdi
                 Depolama::FaviconOnbellegiTemizle(); // favicon-onbellek.txt da hangi alan adının ne zaman ziyaret edildiğini tuttuğu için geçmişle birlikte temizlenir
             }
 
@@ -385,7 +387,7 @@ LRESULT BrowserWindow::PencereMesajIsle(HWND pencere, UINT mesaj, WPARAM birinci
     if (mesaj == SizintiSonucuMesaji) // Şifre sızıntı/zayıflık kontrolü için, arka planda çalışan iş parçacığı sonucunu bildirdiyse
     {
         std::unique_ptr<SizintiSonucu> sonuc(reinterpret_cast<SizintiSonucu*>(ikinciParametre)); // Mesajın taşıdığı işaretçinin sahipliği burada devralınır
-        std::wstring cevapMesaji = L"{\"type\":\"breachresult\",\"site\":\"" + JsonIcinKacisla(sonuc->site) + L"\",\"username\":\"" + JsonIcinKacisla(sonuc->kullaniciAdi) + L"\",\"authFailed\":" + (sonuc->dogrulamaBasarisizMi ? L"true" : L"false") + L",\"weak\":" + (sonuc->zayifMi ? L"true" : L"false") + L",\"breached\":" + (sonuc->sizdirilmisMi ? L"true" : L"false") + L",\"count\":" + std::to_wstring(sonuc->sizintiSayisi) + L"}";
+        std::wstring cevapMesaji = L"{\"type\":\"breachresult\",\"site\":\"" + JsonIcinKacisla(sonuc->site) + L"\",\"username\":\"" + JsonIcinKacisla(sonuc->kullaniciAdi) + L"\",\"authFailed\":" + (sonuc->dogrulamaBasarisizMi ? L"true" : L"false") + L",\"unreadable\":" + (sonuc->sifreOkunamadiMi ? L"true" : L"false") + L",\"weak\":" + (sonuc->zayifMi ? L"true" : L"false") + L",\"breached\":" + (sonuc->sizdirilmisMi ? L"true" : L"false") + L",\"count\":" + std::to_wstring(sonuc->sizintiSayisi) + L"}";
         SekmeyeMesajGonder(sonuc->sekmeId, cevapMesaji); // Sonuç, isteği yapan Ayarlar sekmesine gönderilir
         return 0; // Mesaj işlendi
     }
@@ -494,10 +496,15 @@ void BrowserWindow::WebView2OrtamiBaslat()
 
                 if (!onceki_oturum.empty()) // Geri yüklenecek, en az bir sekme içeren bir önceki oturum varsa
                 {
+                    bool ilkSekmeMi = true;
                     for (size_t i = 0; i < onceki_oturum.size(); i++) // Kaydedilmiş her adres, kendi sekmesinde, ilk sekme aktif olacak şekilde sırayla açılır
                     {
-                        YeniSekmeOlustur(onceki_oturum[i].adres, i == 0, false);
+                        const std::wstring& adres = onceki_oturum[i].adres;
+                        if (adres.rfind(L"https://", 0) != 0 && adres.rfind(L"http://", 0) != 0) { continue; } // Dosyadan okunan adreslerde sadece http/https kabul edilir, "file://" gibi şemalar açılmaz
+                        YeniSekmeOlustur(adres, ilkSekmeMi, false);
+                        ilkSekmeMi = false;
                     }
+                    if (ilkSekmeMi) { YeniSekmeOlustur(L"https://tarayici.local/newtab.html", true, false); } // Hiçbir adres geçerli çıkmadıysa boş kalmamak için başlangıç sekmesi açılır
                 }
                 else // Geri yüklenecek bir oturum yoksa (veya özellik kapalıysa), her zamanki gibi tek bir başlangıç sekmesi açılır
                 {
@@ -2042,7 +2049,13 @@ void BrowserWindow::SekmeOlaylariniBagla(int sekmeId)
                 // HTTPS zorunlu kılma: düz "http://" ile başlayan adresler, güvenli "https://" sürümüne yükseltilir
                 // "localhost" ve "127.0.0.1" bilinçli olarak hariç tutulur, çünkü yerel geliştirme sunucularının genelde geçerli bir SSL sertifikası olmaz, onları da yükseltmek yerel geliştirme yapan kullanıcıları kırardı
                 bool duzHttpMi = hedefAdres.rfind(L"http://", 0) == 0; // Adresin "http://" ile başlayıp başlamadığı kontrol edilir
-                bool yerelAdresMi = hedefAdres.rfind(L"http://localhost", 0) == 0 || hedefAdres.rfind(L"http://127.0.0.1", 0) == 0; // Yerel geliştirme adresi olup olmadığı kontrol edilir
+                bool yerelAdresMi = false; // Yerel geliştirme adresi olup olmadığı, host TAM eşleşmeyle kontrol edilir ("http://localhost.saldirgan.net" gibi adresler muaf olmasın)
+                if (duzHttpMi)
+                {
+                    size_t hostSonu = hedefAdres.find_first_of(L":/?#", 7);
+                    std::wstring duzHost = hedefAdres.substr(7, hostSonu == std::wstring::npos ? std::wstring::npos : hostSonu - 7);
+                    yerelAdresMi = (duzHost == L"localhost" || duzHost == L"127.0.0.1");
+                }
                 if (duzHttpMi && !yerelAdresMi) // Yükseltilmesi gereken bir adresse
                 {
                     argumanlar->put_Cancel(TRUE); // Düz HTTP gezinmesi iptal edilir
@@ -2059,18 +2072,7 @@ void BrowserWindow::SekmeOlaylariniBagla(int sekmeId)
                     if (!istisnaliMi && Engelleyici::SupheliAdresMi(hedefAdres))
                     {
                         argumanlar->put_Cancel(TRUE); // Şüpheli adrese gezinme iptal edilir
-                        std::wstring hedefKodlanmis; // Hedef adres, sorgu parametresi olarak taşınabilmesi için yüzde kodlamasıyla (percent-encoding) kodlanır
-                        for (wchar_t karakter : hedefAdres)
-                        {
-                            bool guvenliKarakterMi = iswalnum(karakter) || karakter == L'-' || karakter == L'_' || karakter == L'.' || karakter == L'~';
-                            if (guvenliKarakterMi) { hedefKodlanmis += karakter; }
-                            else
-                            {
-                                wchar_t tampon[8];
-                                swprintf_s(tampon, L"%%%02X", static_cast<unsigned int>(karakter) & 0xFF);
-                                hedefKodlanmis += tampon;
-                            }
-                        }
+                        std::wstring hedefKodlanmis = MetniAdresIcinKodla(hedefAdres); // Hedef adres, sorgu parametresi olarak taşınabilmesi için UTF-8 üzerinden yüzde kodlamasıyla kodlanır (Türkçe karakterler bozulmaz)
                         std::wstring uyariAdresi = L"https://tarayici.local/guvenli-gezinme-uyarisi.html?hedef=" + hedefKodlanmis;
                         if (gonderen != nullptr) { gonderen->Navigate(uyariAdresi.c_str()); }
                         return S_OK; // Bu gezinme burada sona erer, aşağıdaki normal işleme devam edilmez
@@ -2172,7 +2174,7 @@ void BrowserWindow::SekmeOlaylariniBagla(int sekmeId)
                                     const std::vector<uint8_t>& kaydedilecekVeri = buyutulmusVeri.empty() ? hamVeri : buyutulmusVeri;
                                     guncelSekme2->favicon = L"data:image/png;base64," + Base64Kodla(kaydedilecekVeri); // Ham PNG baytları, doğrudan bir <img>/arka plan resmine atanabilecek hazır veri adresine çevrilir
                                     // Yakalanan geçici favicon, alan adına göre kalıcı önbelleğe kaydedilir (yuksekKaliteliMi=false), böylece yer imleri ve hızlı erişim kutucukları en azından bir şey gösterebilir, hiç üçüncü tarafa gidilmez
-                                    Depolama::FaviconKaydet(host, guncelSekme2->favicon, false);
+                                    if (!guncelSekme2->gizliMi) { Depolama::FaviconKaydet(host, guncelSekme2->favicon, false); } // Gizli sekmede gezilen alan adı diske yazılmaz, ikon sadece sekme şeridinde kalır
                                 }
                                 SekmeListesiniGonder(); // Yeni favicon'un sekme şeridinde görünmesi için liste tekrar gönderilir
                                 return S_OK;
@@ -2751,7 +2753,7 @@ void BrowserWindow::ToolbarMesajiIsle(const std::wstring& mesaj)
         if (!guncelAdres.empty())
         {
             // Resmi bir çeviri API'si/anahtarı olmadan, Google Translate'in ücretsiz web proxy'si üzerinden sayfa yeniden yüklenir; bu yöntem birçok hafif tarayıcıda kullanılır ama resmi desteklenen bir API değildir, ileride çalışmayı durdurabilir
-            std::wstring ceviriAdresi = L"https://translate.google.com/translate?sl=auto&tl=tr&u=" + guncelAdres;
+            std::wstring ceviriAdresi = L"https://translate.google.com/translate?sl=auto&tl=tr&u=" + MetniAdresIcinKodla(guncelAdres); // Adres kodlanır, aksi halde içindeki "&" ve "#" parametreyi keserdi
             aktifSekme->webView->Navigate(ceviriAdresi.c_str());
         }
     }
@@ -2956,7 +2958,7 @@ void BrowserWindow::DahiliSayfaMesajiIsle(int sekmeId, const std::wstring& mesaj
     }
     else if (mesaj.rfind(L"set_newtab_background_frompath|", 0) == 0) // Kullanıcı, galerideki bir resme tıklayarak onu arka plan seçtiyse
     {
-        KlasordenArkaPlanSec(sekmeId, mesaj.substr(32));
+        KlasordenArkaPlanSec(sekmeId, mesaj.substr(31)); // "set_newtab_background_frompath|" öneki otuz bir karakterdir
     }
     else if (mesaj.rfind(L"set_theme|", 0) == 0) // Tema (vurgu rengi, sekme yoğunluğu, yazı boyutu) değiştiriliyorsa
     {
@@ -3324,12 +3326,20 @@ void BrowserWindow::DahiliSayfaMesajiIsle(int sekmeId, const std::wstring& mesaj
             return;
         }
 
+        if (duzSifre.empty()) // Eşleşen kayıt yoksa ya da şifre çözülemediyse, boş metnin SHA-1 özeti HIBP'e gönderilmez ve "zayıf" diye raporlanmaz
+        {
+            SizintiSonucu* okunamadiSonucu = new SizintiSonucu();
+            okunamadiSonucu->sekmeId = sekmeId; okunamadiSonucu->site = site; okunamadiSonucu->kullaniciAdi = kullaniciAdi; okunamadiSonucu->sifreOkunamadiMi = true;
+            PostMessageW(m_pencere, SizintiSonucuMesaji, 0, reinterpret_cast<LPARAM>(okunamadiSonucu));
+            return;
+        }
+
         bool zayifMi = SifreKasasi::SifreZayifMi(duzSifre); // Zayıflık kontrolü tamamen yerel olduğu için hemen yapılabilir
         std::wstring sha1Ozeti = SifreKasasi::SifreSha1OzetiAl(duzSifre);
 
         // İnternete istek atan kısım (sadece sızıntı kontrolü, zayıflık kontrolü değil), UI'yi bloklamaması için ayrı bir iş parçacığında yapılır
         HWND pencere = m_pencere;
-        std::shared_ptr<bool> gecerlilikBayragi = m_pencereGecerliMi;
+        std::shared_ptr<std::atomic<bool>> gecerlilikBayragi = m_pencereGecerliMi;
         std::thread([pencere, sekmeId, site, kullaniciAdi, zayifMi, sha1Ozeti, gecerlilikBayragi]()
         {
             bool sizdirilmisMi = false;
@@ -3686,7 +3696,7 @@ void BrowserWindow::DevToolsAcKapat()
     // Bu yüzden istek ve JSON tarama işlemi tamamen AYRI bir iş parçacığında yapılır, WebView2/COM nesnelerine o iş parçacığından HİÇ dokunulmaz, sadece sonuç bulununca ana pencereye özel bir mesajla (DevToolsHedefBulunduMesaji) haber verilir
     HWND pencere = m_pencere;
     int port = DevToolsUzaktanHataAyiklamaPortu;
-    std::shared_ptr<bool> gecerlilikBayragi = m_pencereGecerliMi;
+    std::shared_ptr<std::atomic<bool>> gecerlilikBayragi = m_pencereGecerliMi;
     std::thread([pencere, port, aktifAdres, gecerlilikBayragi]()
     {
         std::string hamYanit = YerelHttpGet(port, L"/json/list", 2000); // Artık UI'yi bloklamadığı için, geçici bir yavaşlamayı tolere edebilecek daha cömert bir zaman aşımı kullanılabilir
@@ -4757,6 +4767,9 @@ static bool AyniSiteMi(const std::wstring& host, const std::wstring& kayitliSite
 // gercekKaynakAdresi, OtomatikDoldurmaIsteginiIsle'daki aynı güvenlik ilkesiyle, WebView2'nin kendi bildirdiği gerçek kaynaktır, sayfanın mesaj içine koyduğu bir veri değildir
 void BrowserWindow::FaviconHqIsteginiIsle(int sekmeId, const std::wstring& gercekKaynakAdresi, const std::wstring& mesaj)
 {
+    SekmeBilgisi* isteyenSekme = SekmeBul(sekmeId);
+    if (isteyenSekme == nullptr || isteyenSekme->gizliMi) { return; } // Gizli sekmede ayrıca ikon indirilmez, çünkü indirilen ikon alan adıyla birlikte diske yazılırdı
+
     std::wstring ikonAdresi = mesaj.substr(15); // "favicon_hq_url|" önekinden (on beş karakter) sonraki kısım, indirilecek ikonun tam adresidir
     if (ikonAdresi.rfind(L"https://", 0) != 0) { return; } // Sadece HTTPS adresleri indirilir, http:// veya başka bir şema reddedilir
 
@@ -4764,7 +4777,7 @@ void BrowserWindow::FaviconHqIsteginiIsle(int sekmeId, const std::wstring& gerce
     size_t yolBasi = ikonAdresi.find(L'/', semaSonrasi);
     std::wstring host = (yolBasi == std::wstring::npos) ? ikonAdresi.substr(semaSonrasi) : ikonAdresi.substr(semaSonrasi, yolBasi - semaSonrasi);
     std::wstring yol = (yolBasi == std::wstring::npos) ? L"/" : ikonAdresi.substr(yolBasi);
-    if (host.empty()) { return; }
+    if (!Engelleyici::GenelAlanAdiMi(host)) { return; } // Sayfa, native tarafa yerel ağdaki bir adrese (IP, localhost, port, ".local" vb.) istek attıramaz
 
     const long FaviconTazelikEsigiSaniye = 24 * 60 * 60; // Bir sitenin büyük ikonu, en fazla günde bir kez yeniden indirilir; aynı siteye tekrar tekrar girmek her seferinde ağ isteği atılmasına sebep olmaz
     if (Depolama::FaviconYuksekKaliteliVeTazeMi(HostCikar(gercekKaynakAdresi), FaviconTazelikEsigiSaniye)) // Bu sayfanın alan adı için, son 24 saat içinde zaten yüksek kaliteli bir ikon indirilmişse, tekrar indirilmez
@@ -4774,7 +4787,7 @@ void BrowserWindow::FaviconHqIsteginiIsle(int sekmeId, const std::wstring& gerce
 
     // İndirme, sayfanın kendi fetch() API'si bu uygulamadaki sekmelerde hiçbir zaman sonuçlanmadığı (gözlemlenmiş bir donma) için, doğrudan native WinHTTP ile, arayüzün donmaması adına ayrı bir iş parçacığında yapılır
     HWND pencere = m_pencere;
-    std::shared_ptr<bool> gecerlilikBayragi = m_pencereGecerliMi;
+    std::shared_ptr<std::atomic<bool>> gecerlilikBayragi = m_pencereGecerliMi;
     std::wstring kaynakKopya = gercekKaynakAdresi;
     std::thread([pencere, sekmeId, kaynakKopya, host, yol, gecerlilikBayragi]()
     {
@@ -4782,7 +4795,7 @@ void BrowserWindow::FaviconHqIsteginiIsle(int sekmeId, const std::wstring& gerce
         sonuc->sekmeId = sekmeId;
         sonuc->gercekKaynakAdresi = kaynakKopya;
 
-        std::vector<char> hamBaytlar = UzakHttpsGetIkili(host, yol, 8000);
+        std::vector<char> hamBaytlar = UzakHttpsGetIkili(host, yol, 8000, 2 * 1024 * 1024, false); // En fazla 2 MB, yönlendirme takip edilmez
         sonuc->veriBaytlari.assign(hamBaytlar.begin(), hamBaytlar.end());
 
         if (*gecerlilikBayragi)
@@ -4842,6 +4855,17 @@ void BrowserWindow::OtomatikDoldurmaIsteginiIsle(int sekmeId, const std::wstring
     RECT doldurmaAlani = { gercekSol, gercekUst, gercekSol + DoldurmaPaneliGenisligi, min(istemciAlani.bottom, gercekUst + yukseklik) };
     m_doldurmaDenetleyici->put_Bounds(doldurmaAlani);
 
+    // Panelin gerçek alt penceresi her gösterimde yeniden aranır (tutamak önceden saklanmaz): konumu o an put_Bounds ile verilen alanla eşleşen aday seçilir (öneri paneliyle aynı yöntem)
+    RECT doldurmaAlaniEkranKoordinati = doldurmaAlani;
+    MapWindowPoints(m_pencere, nullptr, reinterpret_cast<POINT*>(&doldurmaAlaniEkranKoordinati), 2);
+    MenuPenceresiAramaBaglami doldurmaPenceresiBaglami;
+    doldurmaPenceresiBaglami.hedefAlaniEkranKoordinati = doldurmaAlaniEkranKoordinati;
+    EnumChildWindows(m_pencere, MenuPenceresiAra, reinterpret_cast<LPARAM>(&doldurmaPenceresiBaglami));
+    if (doldurmaPenceresiBaglami.bulunanPencere != nullptr)
+    {
+        SetWindowPos(doldurmaPenceresiBaglami.bulunanPencere, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE); // Sonradan açılan sekmelerin WebView'i panelin üzerini örtmesin diye Z sırası öne alınır
+    }
+
     std::wstring kullanicilarJson = L"["; // Öneri listesi, bir JSON dizisi olarak hazırlanır
     for (size_t i = 0; i < eslesenKullaniciAdlari.size(); i++)
     {
@@ -4860,6 +4884,15 @@ void BrowserWindow::OtomatikDoldurmaSecimiYap(const std::wstring& kullaniciAdi)
     std::wstring host = m_doldurmaHost; // Seçimin uygulanacağı site, panel açılırken native tarafın kendi belirlediği host'tur, panelden gelen bir veri DEĞİLDİR
     int sekmeId = m_doldurmaSekmeId;
     DoldurmaPaneliniKapat(); // Panel, seçim yapılır yapılmaz kapatılır
+
+    // Panel açıkken sekme başka bir siteye geçmiş olabilir, bu durumda şifre YANLIŞ siteye gitmesin diye, sekmenin ŞU ANKİ gerçek adresinin host'u panelin açıldığı host ile karşılaştırılır
+    SekmeBilgisi* hedefSekme = SekmeBul(sekmeId);
+    if (hedefSekme == nullptr || hedefSekme->webView == nullptr) { return; }
+    LPWSTR guncelKaynakPtr = nullptr;
+    hedefSekme->webView->get_Source(&guncelKaynakPtr);
+    std::wstring guncelKaynak = guncelKaynakPtr ? guncelKaynakPtr : L"";
+    if (guncelKaynakPtr != nullptr) { CoTaskMemFree(guncelKaynakPtr); } // Ayrılan bellek serbest bırakılır
+    if (guncelKaynak.empty() || !AyniSiteMi(HostCikar(guncelKaynak), host)) { return; }
 
     bool dogrulandi = Guvenlik::WindowsSifresiniKilitlenmeSuresiyleDogrula(m_pencere, Ayarlar::Oku().sifreKasasiKilitlenmeDakikasi); // Şifre sayfaya yazılmadan önce, reveal_password ile aynı Windows kimlik doğrulaması istenir
     if (!dogrulandi)
@@ -5027,7 +5060,9 @@ void BrowserWindow::SekmeListesiniGonder()
     std::wstring mesaj = L"{\"type\":\"tabs\",\"activeId\":" + std::to_wstring(m_secimSekmeId) + L",\"tabs\":" + sekmelerMetni + L",\"groups\":" + gruplarMetni + L"}"; // Şeritte seçili görünmesi gereken sekmenin kimliği, sekme listesi ve grup listesi, tek bir JSON nesnesinde birleştirilir, denetleyicisi henüz hazırlanıyor olan bir sekme de burada seçili görünebilir
     ToolbaraMesajGonder(mesaj); // Hazırlanan sekme listesi mesajı toolbar arayüzüne gönderilir
 
-    if (Ayarlar::Oku().sonOturumuGeriYukle) // Kullanıcı bu özelliği açtıysa, sekme listesi her değiştiğinde oturum dosyası da güncel tutulur, böylece bir çökme anında bile en güncel sekme listesi diskte olur
+    AyarVerisi oturumAyarlari = Ayarlar::Oku();
+    bool cikistaOturumTemizlendiMi = m_cikisTemizligiYapildi && oturumAyarlari.cikistaTemizle && oturumAyarlari.cikistaTemizleKategoriler.find(L"gecmis") != std::wstring::npos; // Çıkış temizliği oturumu boşalttıysa, kapanış sırasında sekmeler kapanırken oturum dosyası yeniden doldurulmaz
+    if (oturumAyarlari.sonOturumuGeriYukle && !cikistaOturumTemizlendiMi) // Kullanıcı bu özelliği açtıysa, sekme listesi her değiştiğinde oturum dosyası da güncel tutulur, böylece bir çökme anında bile en güncel sekme listesi diskte olur
     {
         std::vector<SayfaKaydi> acikSekmeler;
         for (const std::unique_ptr<SekmeBilgisi>& sekme : m_sekmeler)
@@ -5058,7 +5093,17 @@ void BrowserWindow::HataSayfasiGoster(int sekmeId, const std::wstring& kod, cons
     std::wstring yenidenDenemeButon = L""; // Yeniden deneme bağlantısı, başlangıçta boş bırakılır
     if (!basarisizAdres.empty()) // Eğer başarısız olan bir adres varsa
     {
-        yenidenDenemeButon = L"<p><a href=\"" + basarisizAdres + L"\" style=\"color:#7dd3fc;\">Yeniden Dene</a></p>"; // Bu adrese tıklanarak tekrar gidilebilecek bir bağlantı hazırlanır
+        std::wstring kacisliAdres; // Adres, HTML özniteliğine yazılmadan önce özel karakterleri kaçışlanır, aksi halde bir '"' özniteliği kırıp sayfaya içerik sokabilirdi
+        for (wchar_t karakter : basarisizAdres)
+        {
+            if (karakter == L'&') { kacisliAdres += L"&amp;"; }
+            else if (karakter == L'"') { kacisliAdres += L"&quot;"; }
+            else if (karakter == L'<') { kacisliAdres += L"&lt;"; }
+            else if (karakter == L'>') { kacisliAdres += L"&gt;"; }
+            else if (karakter == L'\'') { kacisliAdres += L"&#39;"; }
+            else { kacisliAdres += karakter; }
+        }
+        yenidenDenemeButon = L"<p><a href=\"" + kacisliAdres + L"\" style=\"color:#7dd3fc;\">Yeniden Dene</a></p>"; // Bu adrese tıklanarak tekrar gidilebilecek bir bağlantı hazırlanır
     }
 
     std::wstring htmlIcerik =
@@ -5098,7 +5143,7 @@ void BrowserWindow::AyarlarIcinVeriGonder(int sekmeId, const std::wstring& komut
         AyarVerisi a = Ayarlar::Oku(); // Ayarlar diskten okunur
         std::wstring kisayollarJson = L"{\"newtab\":\"" + JsonIcinKacisla(std::wstring(1, a.kisayolYeniSekme)) + L"\",\"closetab\":\"" + JsonIcinKacisla(std::wstring(1, a.kisayolSekmeKapat)) + L"\",\"duplicate\":\"" + JsonIcinKacisla(std::wstring(1, a.kisayolCogalt)) + L"\",\"print\":\"" + JsonIcinKacisla(std::wstring(1, a.kisayolYazdir)) + L"\",\"find\":\"" + JsonIcinKacisla(std::wstring(1, a.kisayolSayfadaBul)) + L"\",\"reload\":\"" + JsonIcinKacisla(std::wstring(1, a.kisayolYenile)) + L"\",\"address\":\"" + JsonIcinKacisla(std::wstring(1, a.kisayolAdres)) + L"\"}"; // Özelleştirilebilir kısayolların güncel harfleri, tek bir nesnede toplanır, kaçışlanır çünkü kullanıcı teorik olarak " veya \ gibi bir karakter de girebilir
         std::wstring mesaj = L"{\"type\":\"settings\",\"searchEngine\":\"" + JsonIcinKacisla(a.aramaMotoru) + L"\",\"homepage\":\"" + JsonIcinKacisla(a.anaSayfa) + L"\",\"lockMinutes\":" + std::to_wstring(a.sifreKasasiKilitlenmeDakikasi) + L",\"sleepThresholdMinutes\":" + std::to_wstring(a.uykuSekmeEsigiDakika) + L",\"backgroundPath\":\"" + JsonIcinKacisla(a.yeniSekmeArkaPlanYolu) + L"\",\"shortcuts\":" + kisayollarJson + L",\"theme\":" + TemaNesnesiJsonYap(a)
-            + L",\"exitClean\":" + (a.cikistaTemizle ? L"true" : L"false") + L",\"exitCleanCategories\":\"" + JsonIcinKacisla(a.cikistaTemizleKategoriler) + L"\",\"exemptSites\":\"" + JsonIcinKacisla(a.haricTutulanSiteler) + L"\",\"askDownloadLocation\":" + (a.indirmeKonumunuHerSeferSor ? L"true" : L"false") + L",\"energySaver\":" + (a.enerjiTasarrufuModu ? L"true" : L"false") + L",\"restoreSession\":" + (a.sonOturumuGeriYukle ? L"true" : L"false") + L",\"breachCheckEnabled\":" + (a.sizintiKontroluAcikMi ? L"true" : L"false") + L",\"adBlockEnabled\":" + (a.reklamEngellemeAcikMi ? L"true" : L"false") + L",\"trackerLevel\":\"" + JsonIcinKacisla(a.izleyiciEngellemeSeviyesi) + L"\",\"safeBrowsingEnabled\":" + (a.guvenliGezinmeAcikMi ? L"true" : L"false") + L",\"language\":\"" + JsonIcinKacisla(a.tarayiciDili) + L"\""
+            + L",\"exitClean\":" + (a.cikistaTemizle ? L"true" : L"false") + L",\"exitCleanCategories\":\"" + JsonIcinKacisla(a.cikistaTemizleKategoriler) + L"\",\"exemptSites\":\"" + JsonIcinKacisla(a.haricTutulanSiteler) + L"\",\"askDownloadLocation\":" + (a.indirmeKonumunuHerSeferSor ? L"true" : L"false") + L",\"energySaver\":" + (a.enerjiTasarrufuModu ? L"true" : L"false") + L",\"restoreSession\":" + (a.sonOturumuGeriYukle ? L"true" : L"false") + L",\"breachCheckEnabled\":" + (a.sizintiKontroluAcikMi ? L"true" : L"false") + L",\"adBlockEnabled\":" + (a.reklamEngellemeAcikMi ? L"true" : L"false") + L",\"trackerLevel\":\"" + JsonIcinKacisla(a.izleyiciEngellemeSeviyesi) + L"\",\"appVersion\":\"" + JsonIcinKacisla(ProgramSurumu::Al()) + L"\",\"safeBrowsingEnabled\":" + (a.guvenliGezinmeAcikMi ? L"true" : L"false") + L",\"language\":\"" + JsonIcinKacisla(a.tarayiciDili) + L"\""
             + L"}"; // Tüm ayarlar tek bir JSON nesnesinde toplanır
         SekmeyeMesajGonder(sekmeId, mesaj); // Hazırlanan mesaj gönderilir
     }
@@ -5756,7 +5801,9 @@ void BrowserWindow::EklentiKlasoruSecVeYukle(int sekmeId)
 
 // Bu fonksiyon, verilen tam baytlık bir yanıtı, verilen yerel (127.0.0.1 OLMAYAN, herhangi bir) HTTPS sunucusundan ham bayt dizisi olarak indirir
 // YerelHttpGet'ten farkı: metin değil, CRX gibi ikili (binary) bir dosya indirdiği için sonucu bir bayt vektörü olarak döndürür, ve WINHTTP_FLAG_SECURE ile HTTPS kullanır
-static std::vector<char> UzakHttpsGetIkili(const std::wstring& host, const std::wstring& yol, int zamanAsimiMs)
+// azamiBayt: yanıt bu boyutu aşarsa indirme iptal edilir ve boş vektör döner (bellek şişmesini önler)
+// yonlendirmeTakipEt: false ise 3xx yönlendirmeleri takip edilmez, böylece genel bir adresten yerel ağa yönlendirme (SSRF) mümkün olmaz; sadece 200 yanıtı kabul edilir
+static std::vector<char> UzakHttpsGetIkili(const std::wstring& host, const std::wstring& yol, int zamanAsimiMs, size_t azamiBayt, bool yonlendirmeTakipEt)
 {
     std::vector<char> sonuc;
     HINTERNET oturum = WinHttpOpen(L"Tarayici Eklenti Indirici", WINHTTP_ACCESS_TYPE_NO_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
@@ -5769,19 +5816,28 @@ static std::vector<char> UzakHttpsGetIkili(const std::wstring& host, const std::
         HINTERNET istek = WinHttpOpenRequest(baglanti, L"GET", yol.c_str(), nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE); // WinHttp, varsayılan olarak 302 yönlendirmelerini otomatik takip eder, CRX indirme uç noktası tam olarak böyle çalışır
         if (istek != nullptr)
         {
+            if (!yonlendirmeTakipEt)
+            {
+                DWORD yonlendirmePolitikasi = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
+                WinHttpSetOption(istek, WINHTTP_OPTION_REDIRECT_POLICY, &yonlendirmePolitikasi, sizeof(yonlendirmePolitikasi));
+            }
             if (WinHttpSendRequest(istek, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) && WinHttpReceiveResponse(istek, nullptr))
             {
+                DWORD durumKodu = 0;
+                DWORD durumBoyutu = sizeof(durumKodu);
+                bool durumTamamMi = WinHttpQueryHeaders(istek, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX, &durumKodu, &durumBoyutu, WINHTTP_NO_HEADER_INDEX) && durumKodu == 200; // Sadece başarılı (200) yanıtlar kabul edilir, 404 gibi hata sayfaları paket sanılmaz
                 DWORD mevcutBoyut = 0;
-                do
+                while (durumTamamMi) // Durum kodu 200 değilse hiç okunmaz
                 {
                     mevcutBoyut = 0;
                     if (!WinHttpQueryDataAvailable(istek, &mevcutBoyut) || mevcutBoyut == 0) { break; }
+                    if (sonuc.size() + mevcutBoyut > azamiBayt) { sonuc.clear(); break; } // Yanıt izin verilen boyutu aşıyor, hiçbir şey döndürülmez
                     size_t eskiBoyut = sonuc.size();
                     sonuc.resize(eskiBoyut + mevcutBoyut);
                     DWORD okunanBayt = 0;
                     if (WinHttpReadData(istek, sonuc.data() + eskiBoyut, mevcutBoyut, &okunanBayt)) { sonuc.resize(eskiBoyut + okunanBayt); }
                     else { sonuc.resize(eskiBoyut); }
-                } while (mevcutBoyut > 0);
+                }
             }
             WinHttpCloseHandle(istek);
         }
@@ -5789,38 +5845,6 @@ static std::vector<char> UzakHttpsGetIkili(const std::wstring& host, const std::
     }
     WinHttpCloseHandle(oturum);
     return sonuc;
-}
-
-// Bu fonksiyon, bir CRX dosyasının ham baytlarından, içindeki asıl ZIP paketinin başladığı konumu bulur
-// CRX2: "Cr24" + sürüm(4) + ortak_anahtar_uzunlugu(4) + imza_uzunlugu(4) + ortak_anahtar + imza + ZIP
-// CRX3: "Cr24" + sürüm(4) + başlık_uzunlugu(4) + başlık(protobuf) + ZIP
-// Ayrıştırılamazsa (tanınmayan biçim/sürüm) SIZE_MAX döner
-static size_t CrxIcindenZipBaslangiciniBul(const std::vector<char>& crxBaytlari)
-{
-    if (crxBaytlari.size() < 12) { return SIZE_MAX; }
-    if (crxBaytlari[0] != 'C' || crxBaytlari[1] != 'r' || crxBaytlari[2] != '2' || crxBaytlari[3] != '4') { return SIZE_MAX; } // "Cr24" sihirli imzası
-
-    auto dortBaytOku = [&crxBaytlari](size_t konum) -> uint32_t
-    {
-        return static_cast<uint8_t>(crxBaytlari[konum]) | (static_cast<uint8_t>(crxBaytlari[konum + 1]) << 8) | (static_cast<uint8_t>(crxBaytlari[konum + 2]) << 16) | (static_cast<uint8_t>(crxBaytlari[konum + 3]) << 24);
-    };
-
-    uint32_t surum = dortBaytOku(4);
-    if (surum == 3)
-    {
-        uint32_t baslikUzunlugu = dortBaytOku(8);
-        size_t zipBaslangici = 12 + static_cast<size_t>(baslikUzunlugu);
-        return (zipBaslangici <= crxBaytlari.size()) ? zipBaslangici : SIZE_MAX;
-    }
-    if (surum == 2)
-    {
-        if (crxBaytlari.size() < 16) { return SIZE_MAX; }
-        uint32_t ortakAnahtarUzunlugu = dortBaytOku(8);
-        uint32_t imzaUzunlugu = dortBaytOku(12);
-        size_t zipBaslangici = 16 + static_cast<size_t>(ortakAnahtarUzunlugu) + static_cast<size_t>(imzaUzunlugu);
-        return (zipBaslangici <= crxBaytlari.size()) ? zipBaslangici : SIZE_MAX;
-    }
-    return SIZE_MAX; // Tanınmayan bir CRX sürümü
 }
 
 // Bu fonksiyon, verilen bir Chrome Web Mağazası sayfası adresinden uzantı kimliğini (otuz iki karakterlik, a-p arası harflerden oluşan kimlik) çıkarır, bulamazsa boş metin döndürür
@@ -5843,6 +5867,155 @@ static std::wstring MagazaAdresindenKimlikCikar(const std::wstring& magazaUrl)
     return aday;
 }
 
+// Bu fonksiyon, verilen klasörü ve içindekileri özyinelemeli olarak siler, symlink/junction gibi yeniden işaret noktalarını TAKİP ETMEZ, sadece bağlantının kendisini siler
+static void KlasoruTamamenSil(const std::wstring& klasor)
+{
+    WIN32_FIND_DATAW bulunan;
+    HANDLE arama = FindFirstFileW((klasor + L"\\*").c_str(), &bulunan);
+    if (arama != INVALID_HANDLE_VALUE)
+    {
+        do
+        {
+            std::wstring ad = bulunan.cFileName;
+            if (ad == L"." || ad == L"..") { continue; }
+            std::wstring tamYol = klasor + L"\\" + ad;
+            bool klasorMu = (bulunan.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+            bool baglantiMi = (bulunan.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+            if (klasorMu && !baglantiMi) { KlasoruTamamenSil(tamYol); }
+            else if (klasorMu) { RemoveDirectoryW(tamYol.c_str()); } // Klasör bağlantısı (junction/symlink), içine girilmeden kaldırılır
+            else { SetFileAttributesW(tamYol.c_str(), FILE_ATTRIBUTE_NORMAL); DeleteFileW(tamYol.c_str()); }
+        } while (FindNextFileW(arama, &bulunan));
+        FindClose(arama);
+    }
+    RemoveDirectoryW(klasor.c_str());
+}
+
+// Bu fonksiyon, verilen klasörün altında herhangi bir symlink/junction (yeniden işaret noktası) bulunup bulunmadığını özyinelemeli olarak kontrol eder
+static bool KlasordeBaglantiVarMi(const std::wstring& klasor)
+{
+    bool bulunduMu = false;
+    WIN32_FIND_DATAW bulunan;
+    HANDLE arama = FindFirstFileW((klasor + L"\\*").c_str(), &bulunan);
+    if (arama == INVALID_HANDLE_VALUE) { return false; }
+    do
+    {
+        std::wstring ad = bulunan.cFileName;
+        if (ad == L"." || ad == L"..") { continue; }
+        if (bulunan.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) { bulunduMu = true; break; }
+        if ((bulunan.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && KlasordeBaglantiVarMi(klasor + L"\\" + ad)) { bulunduMu = true; break; }
+    } while (FindNextFileW(arama, &bulunan));
+    FindClose(arama);
+    return bulunduMu;
+}
+
+// Bu fonksiyon, Windows'un System32 klasöründeki tar.exe'yi (tam yolla, böylece çalışma/uygulama klasöründeki sahte bir tar.exe devreye giremez) verilen argümanlarla çalıştırır
+// Standart çıktı ve hata çıktısı bir boruyla yakalanıp cikti'ya yazılır, süre (zamanAsimiMs) aşılırsa süreç öldürülür ve false döner, çıkış kodu 0 ise true döner
+static bool TarCalistir(const std::wstring& argumanlar, std::string* cikti, DWORD zamanAsimiMs)
+{
+    wchar_t sistemKlasoru[MAX_PATH] = {};
+    if (GetSystemDirectoryW(sistemKlasoru, MAX_PATH) == 0) { return false; }
+    std::wstring tarYolu = std::wstring(sistemKlasoru) + L"\\tar.exe";
+    if (GetFileAttributesW(tarYolu.c_str()) == INVALID_FILE_ATTRIBUTES) { return false; }
+
+    SECURITY_ATTRIBUTES miras = { sizeof(miras), nullptr, TRUE }; // Boru uçları çocuk sürece miras bırakılabilir olarak oluşturulur
+    HANDLE okumaUcu = nullptr; HANDLE yazmaUcu = nullptr;
+    if (!CreatePipe(&okumaUcu, &yazmaUcu, &miras, 0)) { return false; }
+    SetHandleInformation(okumaUcu, HANDLE_FLAG_INHERIT, 0); // Okuma ucu çocuğa geçmez, sadece yazma ucu geçer, aksi halde ReadFile hiçbir zaman dosya sonunu görmezdi
+    HANDLE bosGiris = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &miras, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+
+    STARTUPINFOW baslatmaBilgisi = {};
+    baslatmaBilgisi.cb = sizeof(baslatmaBilgisi);
+    baslatmaBilgisi.dwFlags = STARTF_USESTDHANDLES;
+    baslatmaBilgisi.hStdInput = bosGiris;
+    baslatmaBilgisi.hStdOutput = yazmaUcu;
+    baslatmaBilgisi.hStdError = yazmaUcu;
+    PROCESS_INFORMATION surecBilgisi = {};
+    std::wstring komutSatiri = L"\"" + tarYolu + L"\" " + argumanlar;
+    bool basladiMi = CreateProcessW(tarYolu.c_str(), komutSatiri.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr, nullptr, &baslatmaBilgisi, &surecBilgisi) != 0;
+    CloseHandle(yazmaUcu); // Bu süreçteki yazma ucu kapatılır, çocuk sonlanınca borunun ucu tamamen kapanır
+    if (bosGiris != INVALID_HANDLE_VALUE) { CloseHandle(bosGiris); }
+    if (!basladiMi) { CloseHandle(okumaUcu); return false; }
+
+    ULONGLONG bitisZamani = GetTickCount64() + zamanAsimiMs;
+    bool bittiMi = false;
+    const size_t CiktiSiniri = 8 * 1024 * 1024; // Çıktı bu boyutu aşarsa yok sayılır, süreç yine de beklenir
+    char tampon[4096];
+    while (true)
+    {
+        DWORD mevcut = 0;
+        if (PeekNamedPipe(okumaUcu, nullptr, 0, nullptr, &mevcut, nullptr) && mevcut > 0) // Boruda okunacak veri varsa okunur, böylece tar çıktısı doldurup bloke olmaz
+        {
+            DWORD okunan = 0;
+            if (ReadFile(okumaUcu, tampon, sizeof(tampon), &okunan, nullptr) && okunan > 0 && cikti != nullptr && cikti->size() < CiktiSiniri) { cikti->append(tampon, okunan); }
+            continue;
+        }
+        DWORD bekleme = WaitForSingleObject(surecBilgisi.hProcess, 25);
+        if (bekleme == WAIT_OBJECT_0) { bittiMi = true; break; }
+        if (GetTickCount64() >= bitisZamani) { break; }
+    }
+    if (bittiMi) // Süreç bittikten sonra boruda kalan son veri de okunur
+    {
+        DWORD mevcut = 0;
+        while (PeekNamedPipe(okumaUcu, nullptr, 0, nullptr, &mevcut, nullptr) && mevcut > 0)
+        {
+            DWORD okunan = 0;
+            if (!ReadFile(okumaUcu, tampon, sizeof(tampon), &okunan, nullptr) || okunan == 0) { break; }
+            if (cikti != nullptr && cikti->size() < CiktiSiniri) { cikti->append(tampon, okunan); }
+        }
+    }
+    else
+    {
+        TerminateProcess(surecBilgisi.hProcess, 1); // Zaman aşımı: tar hedef klasöre yazmaya devam etmesin diye süreç öldürülür
+        WaitForSingleObject(surecBilgisi.hProcess, 5000); // Sürecin gerçekten bittiği ve dosya tutamaçlarını bıraktığı beklenir, ardından klasör güvenle silinebilir
+    }
+
+    DWORD cikisKodu = 1;
+    GetExitCodeProcess(surecBilgisi.hProcess, &cikisKodu);
+    CloseHandle(surecBilgisi.hProcess);
+    CloseHandle(surecBilgisi.hThread);
+    CloseHandle(okumaUcu);
+    return bittiMi && cikisKodu == 0;
+}
+
+// Bu fonksiyon, bir ZIP paketinin içindeki girdilerin güvenli olup olmadığını kontrol eder: "..", mutlak yol, sürücü harfi içeren yollar ve symlink/hardlink girdileri reddedilir
+static bool ZipGirdileriGuvenliMi(const std::wstring& zipYolu, DWORD zamanAsimiMs)
+{
+    std::string adlar;
+    if (!TarCalistir(L"-tf \"" + zipYolu + L"\"", &adlar, zamanAsimiMs)) { return false; }
+    size_t konum = 0;
+    while (konum < adlar.size())
+    {
+        size_t satirSonu = adlar.find('\n', konum);
+        if (satirSonu == std::string::npos) { satirSonu = adlar.size(); }
+        std::string ad = adlar.substr(konum, satirSonu - konum);
+        konum = satirSonu + 1;
+        while (!ad.empty() && (ad.back() == '\r' || ad.back() == ' ')) { ad.pop_back(); }
+        if (ad.empty()) { continue; }
+        if (ad[0] == '/' || ad[0] == '\\' || ad.find(':') != std::string::npos) { return false; } // Mutlak yol ya da sürücü harfi
+        size_t parcaBasi = 0;
+        while (parcaBasi <= ad.size())
+        {
+            size_t ayrac = ad.find_first_of("/\\", parcaBasi); // Hem "/" hem "\" ayraç sayılır, ZIP'te "..\x" biçimi gelebilir
+            if (ayrac == std::string::npos) { ayrac = ad.size(); }
+            if (ad.substr(parcaBasi, ayrac - parcaBasi) == "..") { return false; } // Üst klasöre çıkış
+            parcaBasi = ayrac + 1;
+        }
+    }
+
+    std::string ayrintili;
+    if (!TarCalistir(L"-tvf \"" + zipYolu + L"\"", &ayrintili, zamanAsimiMs)) { return false; }
+    konum = 0;
+    while (konum < ayrintili.size())
+    {
+        size_t satirSonu = ayrintili.find('\n', konum);
+        if (satirSonu == std::string::npos) { satirSonu = ayrintili.size(); }
+        char tur = (satirSonu > konum) ? ayrintili[konum] : ' ';
+        konum = satirSonu + 1;
+        if (tur == 'l' || tur == 'h') { return false; } // Sembolik veya sert bağlantı girdisi, bir uzantı paketinde bulunmaması gerekir
+    }
+    return true;
+}
+
 // Bu fonksiyon, verilen bir Chrome Web Mağazası sayfası adresinden uzantıyı indirip yüklemeye çalışır
 void BrowserWindow::EklentiMagazaAdresindenYukle(int sekmeId, const std::wstring& magazaUrl)
 {
@@ -5853,16 +6026,28 @@ void BrowserWindow::EklentiMagazaAdresindenYukle(int sekmeId, const std::wstring
         return;
     }
 
+    // Google'ın sunucusu, istekteki "prodversion" değeri uzantının gerektirdiği en düşük Chrome sürümünden eskiyse boş (204) yanıt döndürür, bu yüzden sabit eski bir sürüm yerine bu bilgisayarda kurulu gerçek WebView2 (Chromium) sürümü bildirilir
+    std::wstring chromiumSurumu = L"140.0.0.0"; // Kurulu sürüm okunamazsa kullanılacak yedek değer
+    LPWSTR kuruluSurumPtr = nullptr;
+    if (SUCCEEDED(GetAvailableCoreWebView2BrowserVersionString(nullptr, &kuruluSurumPtr)) && kuruluSurumPtr != nullptr)
+    {
+        std::wstring okunan = kuruluSurumPtr;
+        bool gecerliMi = !okunan.empty();
+        for (wchar_t karakter : okunan) { if (!(iswdigit(karakter) || karakter == L'.')) { gecerliMi = false; break; } } // Sadece rakam ve noktalardan oluşan bir sürüm metni kabul edilir, istek adresine rastgele karakter girmesin
+        if (gecerliMi) { chromiumSurumu = okunan; }
+    }
+    if (kuruluSurumPtr != nullptr) { CoTaskMemFree(kuruluSurumPtr); }
+
     HWND pencere = m_pencere;
-    std::shared_ptr<bool> gecerlilikBayragi = m_pencereGecerliMi;
-    std::thread([pencere, sekmeId, eklentiId, gecerlilikBayragi]()
+    std::shared_ptr<std::atomic<bool>> gecerlilikBayragi = m_pencereGecerliMi;
+    std::thread([pencere, sekmeId, eklentiId, chromiumSurumu, gecerlilikBayragi]()
     {
         MagazaEklentiSonucu* sonuc = new MagazaEklentiSonucu();
         sonuc->sekmeId = sekmeId;
 
         // Google'ın resmi CRX indirme uç noktası; "response=redirect" parametresi, sunucunun gerçek dosyayı barındıran bir CDN adresine 302 ile yönlendirmesini sağlar, WinHttp bunu otomatik takip eder
-        std::wstring istekYolu = L"/service/update2/crx?response=redirect&acceptformat=crx3&prodversion=120.0.0.0&x=id%3D" + eklentiId + L"%26installsource%3Dondemand%26uc";
-        std::vector<char> crxBaytlari = UzakHttpsGetIkili(L"clients2.google.com", istekYolu, 15000);
+        std::wstring istekYolu = L"/service/update2/crx?response=redirect&acceptformat=crx3&prodversion=" + chromiumSurumu + L"&x=id%3D" + eklentiId + L"%26installsource%3Dondemand%26uc";
+        std::vector<char> crxBaytlari = UzakHttpsGetIkili(L"clients2.google.com", istekYolu, 15000, 64 * 1024 * 1024, true); // En fazla 64 MB, CRX uç noktası CDN'e yönlendirdiği için yönlendirme takip edilir
 
         if (!*gecerlilikBayragi) { delete sonuc; return; } // Pencere bu sırada kapatılmaya başladıysa, daha fazla işlem yapmaya gerek yoktur
 
@@ -5873,18 +6058,22 @@ void BrowserWindow::EklentiMagazaAdresindenYukle(int sekmeId, const std::wstring
             return;
         }
 
-        size_t zipBaslangici = CrxIcindenZipBaslangiciniBul(crxBaytlari);
-        if (zipBaslangici == SIZE_MAX)
+        // Paketin dijital imzası ve uzantı kimliği doğrulanır: imzalayan anahtar, istenen uzantı kimliğiyle eşleşmiyorsa ya da imza bozuksa paket HİÇ açılmaz
+        size_t zipBaslangici = 0;
+        std::wstring dogrulamaHatasi;
+        if (!CrxDogrulama::CRX3Dogrula(crxBaytlari, eklentiId, &zipBaslangici, &dogrulamaHatasi))
         {
-            sonuc->hataMesaji = L"İndirilen dosya tanınan bir CRX paketi değil.";
+            sonuc->hataMesaji = dogrulamaHatasi.empty() ? L"İndirilen dosya tanınan bir CRX paketi değil." : dogrulamaHatasi;
             PostMessageW(pencere, MagazaEklentiSonucuMesaji, 0, reinterpret_cast<LPARAM>(sonuc));
             return;
         }
 
         std::wstring eklentilerKlasoru = VeriKlasoruAl() + L"\\eklentiler";
         CreateDirectoryW(eklentilerKlasoru.c_str(), nullptr);
-        std::wstring hedefKlasor = eklentilerKlasoru + L"\\" + eklentiId;
-        CreateDirectoryW(hedefKlasor.c_str(), nullptr);
+        std::wstring hedefKlasor = eklentilerKlasoru + L"\\" + eklentiId; // Paketin nihai konumu, SADECE tüm doğrulamalar geçtikten sonra buraya taşınır (kurulu çalışan bir sürüm varsa, başarısız bir güncelleme onu bozmaz)
+        std::wstring geciciKlasor = eklentilerKlasoru + L"\\" + eklentiId + L".tmp"; // Paket önce buraya açılır
+        KlasoruTamamenSil(geciciKlasor); // Önceki yarım kalmış bir denemeden kalıntı varsa temizlenir
+        CreateDirectoryW(geciciKlasor.c_str(), nullptr);
         std::wstring geciciZipYolu = eklentilerKlasoru + L"\\" + eklentiId + L".zip";
 
         HANDLE dosya = CreateFileW(geciciZipYolu.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
@@ -5897,45 +6086,45 @@ void BrowserWindow::EklentiMagazaAdresindenYukle(int sekmeId, const std::wstring
         }
         if (!yazmaBasarili)
         {
+            DeleteFileW(geciciZipYolu.c_str());
+            KlasoruTamamenSil(geciciKlasor);
             sonuc->hataMesaji = L"Geçici paket dosyası diske yazılamadı.";
             PostMessageW(pencere, MagazaEklentiSonucuMesaji, 0, reinterpret_cast<LPARAM>(sonuc));
             return;
         }
 
-        // ZIP paketinin açılması için, Windows'ta varsayılan olarak yüklü gelen "tar.exe" (bsdtar) komut satırı aracı kullanılır, bu araç ZIP formatını da destekler, ekstra bir kütüphane bağımlılığı gerekmez
-        std::wstring komutSatiri = L"tar.exe -xf \"" + geciciZipYolu + L"\" -C \"" + hedefKlasor + L"\"";
-        STARTUPINFOW baslatmaBilgisi = {};
-        baslatmaBilgisi.cb = sizeof(baslatmaBilgisi);
-        PROCESS_INFORMATION surecBilgisi = {};
-        bool surecBasladiMi = CreateProcessW(nullptr, komutSatiri.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &baslatmaBilgisi, &surecBilgisi) != 0;
-
-        bool acmaBasarili = false;
-        if (surecBasladiMi)
-        {
-            WaitForSingleObject(surecBilgisi.hProcess, 15000);
-            DWORD cikisKodu = 1;
-            GetExitCodeProcess(surecBilgisi.hProcess, &cikisKodu);
-            acmaBasarili = (cikisKodu == 0);
-            CloseHandle(surecBilgisi.hProcess);
-            CloseHandle(surecBilgisi.hThread);
-        }
+        // ZIP paketinin açılması için, Windows'ta varsayılan olarak yüklü gelen System32\tar.exe (bsdtar) kullanılır, ekstra bir kütüphane bağımlılığı gerekmez
+        // Önce girdi listesi doğrulanır (".." / mutlak yol / symlink içeren paketler reddedilir), sonra geçici klasöre açılır, süre aşılırsa tar öldürülür
+        bool acmaBasarili = ZipGirdileriGuvenliMi(geciciZipYolu, 15000) && TarCalistir(L"-xf \"" + geciciZipYolu + L"\" -C \"" + geciciKlasor + L"\"", nullptr, 15000);
         DeleteFileW(geciciZipYolu.c_str()); // Geçici ZIP dosyası, başarılı olsa da olmasa da artık gerekmiyor
 
-        if (!*gecerlilikBayragi) { delete sonuc; return; }
+        if (!*gecerlilikBayragi) { KlasoruTamamenSil(geciciKlasor); delete sonuc; return; }
 
-        if (!acmaBasarili)
+        if (!acmaBasarili || KlasordeBaglantiVarMi(geciciKlasor)) // Açma başarısızsa ya da açılan içerikte symlink/junction bulunduysa paket reddedilir
         {
-            sonuc->hataMesaji = L"İndirilen paket açılamadı.";
+            KlasoruTamamenSil(geciciKlasor);
+            sonuc->hataMesaji = acmaBasarili ? L"Paket güvenli olmayan bir bağlantı içeriyor, reddedildi." : L"İndirilen paket açılamadı veya güvenli olmayan girdiler içeriyor.";
             PostMessageW(pencere, MagazaEklentiSonucuMesaji, 0, reinterpret_cast<LPARAM>(sonuc));
             return;
         }
 
         // manifest.json dosyasının, açılan klasörün en üst seviyesinde olduğu doğrulanır, aksi halde AddBrowserExtension zaten başarısız olacaktır ama burada daha net bir hata verilebilir
-        std::wstring manifestYolu = hedefKlasor + L"\\manifest.json";
+        std::wstring manifestYolu = geciciKlasor + L"\\manifest.json";
         DWORD manifestOzellikleri = GetFileAttributesW(manifestYolu.c_str());
         if (manifestOzellikleri == INVALID_FILE_ATTRIBUTES)
         {
+            KlasoruTamamenSil(geciciKlasor);
             sonuc->hataMesaji = L"Paket açıldı ama manifest.json bulunamadı, uzantı bu basit yöntemle yüklenemiyor olabilir.";
+            PostMessageW(pencere, MagazaEklentiSonucuMesaji, 0, reinterpret_cast<LPARAM>(sonuc));
+            return;
+        }
+
+        // Tüm doğrulamalar geçti, paket nihai konumuna taşınır (varsa eski sürümün yerine)
+        KlasoruTamamenSil(hedefKlasor);
+        if (!MoveFileExW(geciciKlasor.c_str(), hedefKlasor.c_str(), 0))
+        {
+            KlasoruTamamenSil(geciciKlasor);
+            sonuc->hataMesaji = L"Paket nihai klasörüne taşınamadı (eski sürüm kullanımda olabilir).";
             PostMessageW(pencere, MagazaEklentiSonucuMesaji, 0, reinterpret_cast<LPARAM>(sonuc));
             return;
         }

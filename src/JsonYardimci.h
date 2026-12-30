@@ -87,12 +87,43 @@ inline std::wstring JsonAlaniBul(const std::wstring& nesneMetni, const std::wstr
     size_t bitis = baslangic; // Değerin biteceği konumu bulmak için bir sayaç başlatılır
     while (bitis < nesneMetni.size()) // Nesne metninin sonuna gelene kadar
     {
-        if (nesneMetni[bitis] == L'"' && nesneMetni[bitis - 1] != L'\\') // Eğer kaçışlanmamış bir kapanış tırnağı bulunduysa, değerin bittiği yer burasıdır
+        if (nesneMetni[bitis] == L'\\') // Ters taksim, kendinden sonraki karakteri kaçışlar (değer "C:\yol\" gibi bir ters taksimle bitebilir, bu durumda kapanış tırnağı kaçışlı DEĞİLDİR)
+        {
+            bitis += 2; // Kaçış karakteri ve kaçışlanan karakter birlikte atlanır
+            continue;
+        }
+        if (nesneMetni[bitis] == L'"') // Kaçışlanmamış bir kapanış tırnağı bulunduysa, değerin bittiği yer burasıdır
         {
             break; // Döngüden çıkılır
         }
         bitis++; // Henüz bulunamadıysa, bir sonraki karaktere geçilir
     }
 
+    if (bitis > nesneMetni.size()) { bitis = nesneMetni.size(); } // Metin yarım kalmış bir kaçışla bittiyse, sınır dışına taşılmaz
     return JsonKacisiCoz(nesneMetni.substr(baslangic, bitis - baslangic)); // Bulunan ham değer, kaçış dizilerinden arındırılarak döndürülür
+}
+
+// Bu fonksiyon, açılış süslü parantezinin konumundan başlayarak, o nesnenin GERÇEK kapanış süslü parantezini bulur, tırnak içindeki metinlerde (ve kaçışlı karakterlerde) geçen süslü parantezleri yok sayar
+// Kapanış bulunamazsa (dosya bozuk veya yarım yazılmışsa) std::wstring::npos döndürür
+inline size_t JsonNesneSonunuBul(const std::wstring& metin, size_t acilisKonumu)
+{
+    bool tirnakIcindeMi = false; // Şu an bir metin değerinin içinde miyiz
+    int derinlik = 0; // Kaç nesne açık, iç içe nesneler için doğru eşleşmeyi sağlar
+    for (size_t i = acilisKonumu; i < metin.size(); i++)
+    {
+        wchar_t karakter = metin[i];
+        if (tirnakIcindeMi)
+        {
+            if (karakter == L'\\') { i++; } // Kaçışlanan sonraki karakter atlanır
+            else if (karakter == L'"') { tirnakIcindeMi = false; } // Metin değeri bitti
+        }
+        else if (karakter == L'"') { tirnakIcindeMi = true; } // Bir metin değeri başladı
+        else if (karakter == L'{') { derinlik++; }
+        else if (karakter == L'}')
+        {
+            derinlik--;
+            if (derinlik == 0) { return i; } // Başlangıçtaki nesnenin kapanışı bulundu
+        }
+    }
+    return std::wstring::npos; // Kapanış bulunamadı
 }

@@ -35,7 +35,7 @@ namespace Engelleyici
     // İzleyici engelleme — Sıkı seviye: Dengeli'ye ek olarak parmak izi (fingerprinting) ve daha agresif izleme altyapıları, bazı sitelerde işlevsellik bozulabilir
     static const wchar_t* IzleyiciSiki[] = {
         L"fingerprintjs.com", L"fpjs.io", L"iovation.com", L"threatmetrix.com", L"maxmind.com",
-        L"clarity.ms", L"yandex.ru/metrika", L"mc.yandex.ru", L"matomo.cloud", L"piwik.pro",
+        L"clarity.ms", L"metrika.yandex.ru", L"mc.yandex.ru", L"matomo.cloud", L"piwik.pro",
         L"optimizely.com", L"adobedtm.com", L"omtrdc.net", L"krxd.net", L"tapad.com"
     };
 
@@ -44,11 +44,30 @@ namespace Engelleyici
     {
         size_t semaSonu = istekAdresi.find(L"://");
         size_t hostBaslangici = (semaSonu == std::wstring::npos) ? 0 : (semaSonu + 3);
-        size_t hostBitisi = istekAdresi.find_first_of(L"/?#", hostBaslangici);
+        size_t hostBitisi = istekAdresi.find_first_of(L"/\\?#", hostBaslangici); // Chromium ters bölüyü de "/" gibi okur, bu yüzden host'un bittiği yer olarak sayılır
         std::wstring host = (hostBitisi == std::wstring::npos) ? istekAdresi.substr(hostBaslangici) : istekAdresi.substr(hostBaslangici, hostBitisi - hostBaslangici);
 
+        size_t kullaniciBilgisi = host.rfind(L'@'); // Tarayıcılar SON "@" işaretini kullanıcı bilgisinin sonu sayar ("a@b@host" gibi adreslerde de gerçek host sondaki kısımdır)
+        if (kullaniciBilgisi != std::wstring::npos) { host = host.substr(kullaniciBilgisi + 1); }
+
+        if (!host.empty() && host[0] == L'[') // IPv6 adresi köşeli parantezlidir, portu ']' işaretinden SONRA aranır
+        {
+            size_t parantezSonu = host.find(L']');
+            if (parantezSonu != std::wstring::npos) { host = host.substr(0, parantezSonu + 1); }
+        }
+        else
+        {
+            size_t port = host.find(L':'); // ":443" gibi port, ilk iki nokta üst üsteden itibaren atılır
+            if (port != std::wstring::npos) { host = host.substr(0, port); }
+        }
+
         std::wstring kucukHost;
-        for (wchar_t karakter : host) { kucukHost += static_cast<wchar_t>(towlower(karakter)); }
+        for (wchar_t karakter : host)
+        {
+            if (karakter == L'\t' || karakter == L'\r' || karakter == L'\n') { continue; } // URL ayrıştırıcıları bu karakterleri yok sayar, burada da atılır
+            kucukHost += static_cast<wchar_t>(towlower(karakter));
+        }
+        while (!kucukHost.empty() && kucukHost.back() == L'.') { kucukHost.pop_back(); } // "doubleclick.net." gibi sondaki nokta atılır
         return kucukHost;
     }
 
@@ -110,5 +129,36 @@ namespace Engelleyici
         if (host.find(L"xn--") != std::wstring::npos) { return true; } // Punycode kodlu alan adları, görsel olarak tanıdık bir markayı taklit etmek için kullanılabilir (homograph saldırısı)
 
         return false;
+    }
+
+    bool GenelAlanAdiMi(const std::wstring& hostGirdisi)
+    {
+        std::wstring host;
+        for (wchar_t karakter : hostGirdisi) { host += static_cast<wchar_t>(towlower(karakter)); }
+        if (host.empty() || host.size() > 253) { return false; }
+
+        for (wchar_t karakter : host) // Sadece küçük harf, rakam, "-" ve "." kabul edilir, ":" "@" "[" "]" "%" "\" gibi her şey otomatik reddedilir
+        {
+            bool gecerliMi = (karakter >= L'a' && karakter <= L'z') || (karakter >= L'0' && karakter <= L'9') || karakter == L'-' || karakter == L'.';
+            if (!gecerliMi) { return false; }
+        }
+
+        if (host.front() == L'.' || host.back() == L'.' || host.find(L"..") != std::wstring::npos) { return false; } // Boş etiket içeren adres geçersizdir
+        size_t sonNokta = host.rfind(L'.');
+        if (sonNokta == std::wstring::npos) { return false; } // Noktasız tek etiketli adlar ("localhost", "intranet") yerel ağa aittir
+
+        std::wstring sonEtiket = host.substr(sonNokta + 1);
+        bool harfVarMi = false;
+        for (wchar_t karakter : sonEtiket) { if (karakter >= L'a' && karakter <= L'z') { harfVarMi = true; } }
+        if (!harfVarMi) { return false; } // Son etiketi tamamen sayısal olan adlar IP'dir ("127.1", "2130706433"), onaltılık biçim ("0x7f.0.0.1") de bu kontrolle ayıklanır çünkü 'x' harfi bulunsa bile aşağıdaki "0x" kontrolü gerekir
+        if (sonEtiket.rfind(L"0x", 0) == 0) { return false; }
+
+        const wchar_t* yerelUzantilar[] = { L".local", L".internal", L".lan", L".localdomain", L".localhost", L".home", L".corp", L".intranet" };
+        for (const wchar_t* uzanti : yerelUzantilar)
+        {
+            std::wstring ek = uzanti;
+            if (host.size() >= ek.size() && host.compare(host.size() - ek.size(), ek.size(), ek) == 0) { return false; }
+        }
+        return true;
     }
 }

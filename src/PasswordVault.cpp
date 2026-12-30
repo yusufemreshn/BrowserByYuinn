@@ -100,7 +100,7 @@ namespace SifreKasasi // Tüm şifre yöneticisi fonksiyonları, başka isimlerl
         {
             size_t nesneBaslangici = jsonMetni.find(L'{', konum); // Bir sonraki JSON nesnesinin açılış süslü parantezi aranır
             if (nesneBaslangici == std::wstring::npos) { break; } // Daha fazla nesne bulunamadıysa döngüden çıkılır
-            size_t nesneBitisi = jsonMetni.find(L'}', nesneBaslangici); // Bu nesnenin kapanış süslü parantezi aranır
+            size_t nesneBitisi = JsonNesneSonunuBul(jsonMetni, nesneBaslangici); // Bu nesnenin kapanış süslü parantezi aranır, tırnak içindeki süslü parantezler yok sayılır
             if (nesneBitisi == std::wstring::npos) { break; } // Kapanış bulunamadıysa, dosya bozuk demektir, döngüden çıkılır
 
             std::wstring nesneMetni = jsonMetni.substr(nesneBaslangici, nesneBitisi - nesneBaslangici + 1); // Bu tek nesnenin tam metni ayıklanır

@@ -54,9 +54,8 @@ Electron gibi çatılar yerine doğrudan Win32 + WebView2 (Chromium tabanlı) te
 - Siteye özel zorunlu koyu mod (geçici, sayfa bazlı)
 - İlk açılışta karşılama (onboarding) ekranı
 
-### Uzantılar ve betikler
+### Uzantılar
 - Chrome Web Mağazası adresinden uzantı yükleme (CRX indirip paketten çıkarma) ve paketlenmemiş uzantı yükleme
-- Kendi basit userscript sistemi (desen + JavaScript, site bazlı otomatik enjeksiyon)
 
 ### Diğer
 - Çoklu profil desteği (her profil kendi veri klasöründe tamamen izole)
@@ -89,4 +88,4 @@ Adımlar:
 
 ## Lisans
 
-Bu proje [GNU General Public License v3.0](LICENSE) ile lisanslanmıştır.
+Bu proje [GNU General Public License v3.0](LICENSE) ile lisanslanmıştır. İkonları büyütmek için Zenju'nun GPLv3 lisanslı [xBRZ](thirdparty/xbrz/License.txt) kütüphanesi kullanılır.

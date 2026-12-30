@@ -19,4 +19,9 @@ namespace Engelleyici // Tüm engelleme fonksiyonları, başka isimlerle çakı�
     // Bu, güncel bir kara liste servisi (örn. Google Safe Browsing) DEĞİLDİR, sadece ağa hiç çıkmadan tamamen yerel olarak çalışan, iki evrensel ipucuna bakan basit bir sezgiseldir:
     // (1) Alan adı yerine çıplak bir IP adresi kullanılması (meşru siteler neredeyse hiç bunu yapmaz), (2) Punycode (xn--) kodlu, görsel olarak taklit amaçlı kullanılabilecek bir alan adı
     bool SupheliAdresMi(const std::wstring& adres);
+
+    // Bu fonksiyon, verilen host'un, internetteki genel bir alan adı gibi görünüp görünmediğini kontrol eder
+    // Çıplak IP (kısa, onaltılık ve tam sayı biçimleri dahil), "localhost", ".local/.internal/.lan" gibi yerel ağ uzantıları, port, kullanıcı bilgisi ve alan adlarında olmaması gereken karakterler reddedilir
+    // Sayfanın native tarafa yaptırdığı uzak isteklerin yerel ağa yönlendirilmesini (SSRF) önlemek için kullanılır
+    bool GenelAlanAdiMi(const std::wstring& host);
 }

@@ -1115,6 +1115,7 @@ window.chrome.webview.addEventListener("message", function (olay) {
         document.getElementById("anahtar-sizinti-kontrolu").checked = veri.breachCheckEnabled; // Sızıntı kontrolü anahtarı, kayıtlı değere ayarlanır
         sizintiKontroluAcikMi = veri.breachCheckEnabled; // Şifre listesi çizilirken "Sızıntı Kontrolü" butonunun gösterilip gösterilmeyeceği bu değere bakar
 
+        document.getElementById("hakkinda-surum").textContent = veri.appVersion; // Sürüm, çalışan .exe'nin kendi sürüm bilgisinden gelir
         document.getElementById("anahtar-guvenli-gezinme").checked = veri.safeBrowsingEnabled; // Güvenli gezinme uyarısı anahtarı, kayıtlı değere ayarlanır
         document.getElementById("secim-tarayici-dili").value = veri.language || "tr-TR"; // Site içeriği dili seçimi, kayıtlı değere ayarlanır
         document.getElementById("anahtar-reklam-engelleme").checked = veri.adBlockEnabled; // Reklam engelleme anahtarı, kayıtlı değere ayarlanır
@@ -1138,6 +1139,7 @@ window.chrome.webview.addEventListener("message", function (olay) {
         const anahtar = veri.site + "|" + veri.username;
         let metin;
         if (veri.authFailed) { metin = "Doğrulama başarısız"; }
+        else if (veri.unreadable) { metin = "Şifre okunamadı veya kayıt bulunamadı"; } // Boş şifre için zayıflık/sızıntı sonucu üretilmez
         else if (veri.breached) { metin = "⚠ " + veri.count + " sızıntıda bulundu"; }
         else if (veri.weak) { metin = "⚠ Zayıf şifre"; }
         else { metin = "✓ Sorun bulunamadı"; }

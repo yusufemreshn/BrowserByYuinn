@@ -17,7 +17,12 @@ static std::wstring KomutSatirindanProfilAdiniBul(PWSTR komutSatiri)
     if (konum == std::wstring::npos) { return L""; }
     konum += onek.size();
     size_t bitis = metin.find(L' ', konum); // Profil adı, bir sonraki boşluğa kadar (veya metnin sonuna kadar) sürer, profil adlarında boşluk olmasına izin verilmez
-    return (bitis == std::wstring::npos) ? metin.substr(konum) : metin.substr(konum, bitis - konum);
+    std::wstring ad = (bitis == std::wstring::npos) ? metin.substr(konum) : metin.substr(konum, bitis - konum);
+    for (wchar_t karakter : ad) // Profil adı doğrudan bir klasör yoluna eklendiği için sadece harf, rakam, "-" ve "_" kabul edilir, "..\" gibi yol kaçışları engellenir
+    {
+        if (!(iswalnum(karakter) || karakter == L'-' || karakter == L'_')) { return L""; } // Geçersiz ad, varsayılan profil kullanılır
+    }
+    return ad;
 }
 
 // Bu fonksiyon, bir Windows masaüstü programının asıl başlangıç fonksiyonudur, main fonksiyonunun Windows'taki karşılığıdır

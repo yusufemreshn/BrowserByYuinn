@@ -43,7 +43,7 @@ namespace Depolama // BrowserWindow.cpp dosyasındaki isim alanıyla aynı isim 
             {
                 break; // Döngüden çıkılır, tüm nesneler işlendi demektir
             }
-            size_t nesneBitisi = jsonMetni.find(L'}', nesneBaslangici); // Bu nesnenin kapanış süslü parantezi aranır
+            size_t nesneBitisi = JsonNesneSonunuBul(jsonMetni, nesneBaslangici); // Bu nesnenin kapanış süslü parantezi aranır, tırnak içindeki süslü parantezler yok sayılır
             if (nesneBitisi == std::wstring::npos) // Eğer kapanış bulunamadıysa, dosya bozuk demektir
             {
                 break; // Döngüden çıkılır, elde bozuk veri işlenmez
@@ -391,6 +391,23 @@ namespace Depolama // BrowserWindow.cpp dosyasındaki isim alanıyla aynı isim 
         DosyayaYaz(GecmisDosyaYolu(), korunacaklar); // Sadece eski kayıtların kaldığı liste, dosyanın üzerine yazılır
     }
 
+    // Bu fonksiyon, bir adresten ya da çıplak alan adından (şema, kullanıcı bilgisi, port, yol, sorgu ve parça atılmış, küçük harfe çevrilmiş) sadece host kısmını döndürür
+    // Hem "https://example.com/yol" hem "example.com" biçimindeki girdiler aynı host'a ("example.com") indirgenir
+    static std::wstring HostuNormallestir(const std::wstring& adres)
+    {
+        size_t baslangic = adres.find(L"://");
+        baslangic = (baslangic == std::wstring::npos) ? 0 : baslangic + 3; // Şema varsa atlanır
+        size_t bitis = adres.find_first_of(L"/?#", baslangic); // Yol, sorgu ya da parça başlayınca host biter
+        std::wstring host = adres.substr(baslangic, bitis == std::wstring::npos ? std::wstring::npos : bitis - baslangic);
+        size_t kullaniciBilgisi = host.rfind(L'@'); // "kullanici@host" biçimindeki kullanıcı bilgisi atılır
+        if (kullaniciBilgisi != std::wstring::npos) { host = host.substr(kullaniciBilgisi + 1); }
+        size_t port = host.rfind(L':'); // ":443" gibi port atılır
+        if (port != std::wstring::npos) { host = host.substr(0, port); }
+        while (!host.empty() && host.back() == L'.') { host.pop_back(); } // Sondaki nokta atılır
+        for (wchar_t& karakter : host) { karakter = static_cast<wchar_t>(towlower(karakter)); } // Alan adları büyük/küçük harfe duyarsızdır
+        return host;
+    }
+
     // Bu fonksiyon, GecmisiTemizle ile aynı şekilde çalışır, ancak hariç tutulan sitelerden gelen kayıtları zaman aralığına bakmaksızın korur
     void GecmisiTemizleHaricTutarak(const std::wstring& baslangicZamaniIso, const std::vector<std::wstring>& haricTutulanSiteler)
     {
@@ -405,9 +422,15 @@ namespace Depolama // BrowserWindow.cpp dosyasındaki isim alanıyla aynı isim 
         for (const SayfaKaydi& kayit : liste) // Listedeki her kayıt kontrol edilir
         {
             bool haricTutulduMu = false; // Bu kaydın hariç tutulan sitelerden birine ait olup olmadığı
+            std::wstring kayitHost = HostuNormallestir(kayit.adres);
             for (const std::wstring& site : haricTutulanSiteler)
             {
-                if (kayit.adres.rfind(site, 0) == 0) { haricTutulduMu = true; break; } // Adres, hariç tutulan site önekiyle başlıyorsa bu siteye ait kabul edilir
+                std::wstring siteHost = HostuNormallestir(site);
+                if (siteHost.empty()) { continue; } // Boş girdi hiçbir şeyi korumaz (aksi halde her adresle eşleşirdi)
+                // Host'un kendisi ya da alt alan adı eşleşir ("example.com" korunurken "example.company.org" korunmaz)
+                bool eslesiyorMu = (kayitHost == siteHost) ||
+                    (kayitHost.size() > siteHost.size() && kayitHost.compare(kayitHost.size() - siteHost.size(), siteHost.size(), siteHost) == 0 && kayitHost[kayitHost.size() - siteHost.size() - 1] == L'.');
+                if (eslesiyorMu) { haricTutulduMu = true; break; }
             }
 
             bool zamanDisindaMi = baslangicZamaniIso.empty() ? false : (kayit.zaman < baslangicZamaniIso); // Kayıt, seçilen zaman aralığının dışında (yani daha eski) mı?
@@ -440,6 +463,12 @@ namespace Depolama // BrowserWindow.cpp dosyasındaki isim alanıyla aynı isim 
     static std::wstring OturumDosyaYolu()
     {
         return VeriKlasoruAl() + L"\\session.json"; // Veri klasörünün altındaki session.json dosyasının yolu döndürülür
+    }
+
+    // Bu fonksiyon, kayıtlı oturum dosyasını boşaltır, çıkışta geçmiş temizlenirken temizlenen sitelerin bir sonraki açılışta oturum geri yüklemesiyle geri gelmemesi için kullanılır
+    void OturumuTemizle()
+    {
+        DosyayaYaz(OturumDosyaYolu(), std::vector<SayfaKaydi>());
     }
 
     // Bu fonksiyon, şu anda açık olan sekmelerin listesini diske kaydeder

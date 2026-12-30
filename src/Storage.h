@@ -69,6 +69,9 @@ namespace Depolama // Tüm depolama fonksiyonları, başka isimlerle çakışmam
     // Bu fonksiyon, şu anda açık olan sekmelerin listesini, "önceki oturumu geri yükle" özelliği için diske kaydeder, sekmeler her değiştiğinde (açılınca/kapanınca) yeniden çağrılır, böylece dosya her zaman güncel kalır
     void OturumuKaydet(const std::vector<SayfaKaydi>& acikSekmeler);
 
+    // Bu fonksiyon, kayıtlı oturum dosyasını boşaltır
+    void OturumuTemizle();
+
     // Bu fonksiyon, en son kaydedilmiş oturumdaki sekmeleri bir liste olarak döndürür, dosya yoksa veya bozuksa boş bir liste döner
     std::vector<SayfaKaydi> OturumuOku();
 

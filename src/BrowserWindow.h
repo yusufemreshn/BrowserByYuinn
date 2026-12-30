@@ -10,6 +10,7 @@
 #include <WebView2.h> // WebView2'nin kendi arayüzlerini (ICoreWebView2 gibi) tanımlayan başlık dosyası, thirdparty klasöründen alınır
 #include <string> // Metin (std::wstring) türünü kullanmak için eklenir
 #include <vector> // Birden fazla sekmeyi bir liste halinde tutmak için eklenir
+#include <atomic> // Pencerenin hâlâ geçerli olup olmadığını gösteren bayrağın, arka plan iş parçacıklarından güvenle okunabilmesi için std::atomic kullanılır
 #include <memory> // Her sekmenin kendi sabit bellek adresinde kalmasını sağlayan std::unique_ptr'ı kullanmak için eklenir
 #include <map> // Bekleyen site izin isteklerini kimlik numaralarına göre tutmak için eklenir
 #include <cstdint> // Favicon indirme sonucunun ham bayt dizisinde uint8_t türünü kullanmak için eklenir
@@ -484,7 +485,7 @@ private:
 
     // Bu bayrak, pencere kapanmaya başladığında (WM_DESTROY) false yapılır, CapturePreview gibi asenkron WebView2 çağrılarının tamamlanma geri çağırmaları çalışmaya başlamadan önce bu bayrağı kontrol eder
     // Paylaşımlı işaretçi (shared_ptr) olarak tutulması, geri çağırmanın kendi kopyasını yakalayabilmesini sağlar, böylece BrowserWindow nesnesi tamamen yok edilmiş olsa bile bayrağın kendisi hâlâ okunabilir kalır, "this" işaretçisine erişmeden önce güvenle kontrol edilebilir
-    std::shared_ptr<bool> m_pencereGecerliMi = std::make_shared<bool>(true);
+    std::shared_ptr<std::atomic<bool>> m_pencereGecerliMi = std::make_shared<std::atomic<bool>>(true);
 
     // Reklam/izleyici engelleme ayarları, her ağ isteğinde settings.json'u diskten tekrar okumamak için burada önbelleğe alınır, ayar her değiştiğinde EngellemeAyarlariniYenile ile güncellenir
     bool m_reklamEngellemeAcikMi = false;
@@ -549,6 +550,7 @@ private:
         std::wstring site;
         std::wstring kullaniciAdi;
         bool dogrulamaBasarisizMi = false; // Windows kimlik doğrulaması başarısız olduysa, diğer alanlar anlamsızdır
+        bool sifreOkunamadiMi = false; // Kayıt bulunamadıysa veya şifre çözülemediyse true olur, bu durumda ne zayıflık ne sızıntı kontrolü yapılır (boş şifrenin özeti ağa gönderilmez)
         bool zayifMi = false;
         bool sizdirilmisMi = false;
         int sizintiSayisi = 0;
